@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { BookOpenCheck, Pencil, Plus, Search, Trash2, UserCog } from 'lucide-react';
+import { BulkActionBar, SelectAllCheckbox, useBulkSelection } from '../components/ui/BulkSelectionBar';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
@@ -38,9 +39,11 @@ export function TeachersPage() {
     addTeacher,
     updateTeacher,
     deleteTeacher,
+    bulkDeleteTeachers,
     addSubjectTeach,
     updateSubjectTeach,
     deleteSubjectTeach,
+    bulkDeleteSubjectTeaches,
     notify,
   } = useAppData();
 
@@ -81,6 +84,9 @@ export function TeachersPage() {
   const [assignSubjectCode, setAssignSubjectCode] = useState('');
   const [assignError, setAssignError] = useState('');
 
+  const [confirmBulkDeleteTeachers, setConfirmBulkDeleteTeachers] = useState(false);
+  const [confirmBulkDeleteAssign, setConfirmBulkDeleteAssign] = useState(false);
+
   // Filtered Teachers
   const filteredTeachers = useMemo(() => {
     const q = teacherSearch.trim().toLowerCase();
@@ -94,6 +100,7 @@ export function TeachersPage() {
   }, [db.teachers, teacherSearch, teacherSchoolFilter, teacherStatusFilter, lookups.schoolMap]);
 
   const teacherPagination = usePagination(filteredTeachers, 10);
+  const teacherSelection = useBulkSelection(teacherPagination.paginatedItems, filteredTeachers);
 
   // Filtered Subject Assignments
   const filteredAssignments = useMemo(() => {
@@ -112,6 +119,7 @@ export function TeachersPage() {
   }, [db.subject_teaches, assignSearch, assignSchoolFilter, lookups]);
 
   const assignPagination = usePagination(filteredAssignments, 10);
+  const assignSelection = useBulkSelection(assignPagination.paginatedItems, filteredAssignments);
 
   // Cascading dropdown options for Subject Assignment modal (School -> Teacher + Subject)
   const modalTeachers = useMemo(() => {
@@ -232,7 +240,7 @@ export function TeachersPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Teacher</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Manage faculty profiles, subject teaching assignments, and subscription access status.
+            Manage faculty profiles and subject teaching assignments.
           </p>
         </div>
 
@@ -337,93 +345,123 @@ export function TeachersPage() {
               onAction={openCreateTeacher}
             />
           ) : (
-            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                      <th className="px-5 py-3">Teacher Code</th>
-                      <th className="px-5 py-3">Teacher Name</th>
-                      <th className="px-5 py-3">School</th>
-                      <th className="px-5 py-3 text-right">Subjects</th>
-                      <th className="px-5 py-3">Subscription Access</th>
-                      <th className="px-5 py-3">Status</th>
-                      <th className="px-5 py-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {teacherPagination.paginatedItems.map((t) => {
-                      const assignedCount = db.subject_teaches.filter(
-                        (st) => st.teacherCode === t.teacherCode
-                      ).length;
-                      const latestSub = getLatestSubscriptionForTeacher(
-                        db.subscriptions,
-                        t.teacherCode
-                      );
-                      const subInfo = latestSub
-                        ? getSubscriptionStatus(latestSub.dateAcquired, latestSub.dateExpired)
-                        : null;
-
-                      return (
-                        <tr key={t.id} className="hover:bg-slate-50/70">
-                          <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
-                            {t.teacherCode}
-                          </td>
-                          <td className="px-5 py-3.5 font-semibold text-slate-900">
-                            {t.teacherName}
-                          </td>
-                          <td className="px-5 py-3.5 text-sm text-slate-600">
-                            {lookups.schoolMap.get(t.schoolCode) ?? t.schoolCode}
-                          </td>
-                          <td className="px-5 py-3.5 text-right font-mono text-xs text-slate-700 tabular-nums">
-                            {assignedCount}
-                          </td>
-                          <td className="px-5 py-3.5 whitespace-nowrap">
-                            {subInfo && latestSub ? (
-                              <div>
-                                <StatusText status={subInfo.status} />
-                                <p className="text-[11px] text-slate-500 tabular-nums">
-                                  Until {formatDateShort(latestSub.dateExpired)}
-                                </p>
-                              </div>
-                            ) : (
-                              <span className="text-xs text-slate-400">No subscription</span>
-                            )}
-                          </td>
-                          <td className="px-5 py-3.5 whitespace-nowrap">
-                            <StatusText status={t.status} />
-                          </td>
-                          <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => openEditTeacher(t)}
-                              className="inline-flex rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                              aria-label={`Edit ${t.teacherName}`}
-                            >
-                              <Pencil className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setPendingDeleteTeacher(t)}
-                              className="ml-1 inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
-                              aria-label={`Delete ${t.teacherName}`}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <Pagination
-                currentPage={teacherPagination.page}
-                totalItems={teacherPagination.totalItems}
-                pageSize={teacherPagination.pageSize}
-                onPageChange={teacherPagination.setPage}
-                onPageSizeChange={teacherPagination.setPageSize}
+            <div className="space-y-3">
+              <BulkActionBar
+                selectedCount={teacherSelection.selectedCount}
+                totalFilteredCount={filteredTeachers.length}
+                onSelectAllFiltered={() => teacherSelection.selectIds(filteredTeachers.map((t) => t.id))}
+                onClear={teacherSelection.clearSelection}
+                onDelete={() => setConfirmBulkDeleteTeachers(true)}
+                deleteLabel="Delete Teachers"
               />
+              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                        <th className="w-10 px-4 py-3">
+                          <SelectAllCheckbox
+                            checked={teacherSelection.isAllSelected}
+                            indeterminate={teacherSelection.isSomeSelected}
+                            onChange={teacherSelection.toggleAll}
+                            ariaLabel="Select all teachers on this page"
+                          />
+                        </th>
+                        <th className="px-5 py-3">Teacher Code</th>
+                        <th className="px-5 py-3">Teacher Name</th>
+                        <th className="px-5 py-3">School</th>
+                        <th className="px-5 py-3 text-right">Subjects</th>
+                        <th className="px-5 py-3">Mobile App Subscription</th>
+                        <th className="px-5 py-3">Status</th>
+                        <th className="px-5 py-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {teacherPagination.paginatedItems.map((t) => {
+                        const assignedCount = db.subject_teaches.filter(
+                          (st) => st.teacherCode === t.teacherCode
+                        ).length;
+                        const latestSub = getLatestSubscriptionForTeacher(
+                          db.subscriptions,
+                          t.teacherCode
+                        );
+                        const subInfo = latestSub
+                          ? getSubscriptionStatus(latestSub.dateAcquired, latestSub.dateExpired)
+                          : null;
+
+                        return (
+                          <tr
+                            key={t.id}
+                            className={`hover:bg-slate-50/70 ${teacherSelection.isSelected(t.id) ? 'bg-blue-50/40' : ''}`}
+                          >
+                            <td className="w-10 px-4 py-3.5">
+                              <input
+                                type="checkbox"
+                                checked={teacherSelection.isSelected(t.id)}
+                                onChange={() => teacherSelection.toggleOne(t.id)}
+                                aria-label={`Select ${t.teacherName}`}
+                                className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                              />
+                            </td>
+                            <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
+                              {t.teacherCode}
+                            </td>
+                            <td className="px-5 py-3.5 font-semibold text-slate-900">
+                              {t.teacherName}
+                            </td>
+                            <td className="px-5 py-3.5 text-sm text-slate-600">
+                              {lookups.schoolMap.get(t.schoolCode) ?? t.schoolCode}
+                            </td>
+                            <td className="px-5 py-3.5 text-right font-mono text-xs text-slate-700 tabular-nums">
+                              {assignedCount}
+                            </td>
+                            <td className="px-5 py-3.5 whitespace-nowrap">
+                              {subInfo && latestSub ? (
+                                <div>
+                                  <StatusText status={subInfo.status} />
+                                  <p className="text-[11px] text-slate-500 tabular-nums">
+                                    Until {formatDateShort(latestSub.dateExpired)}
+                                  </p>
+                                </div>
+                              ) : (
+                                <span className="text-xs text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="px-5 py-3.5 whitespace-nowrap">
+                              <StatusText status={t.status} />
+                            </td>
+                            <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openEditTeacher(t)}
+                                className="inline-flex rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                                aria-label={`Edit ${t.teacherName}`}
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingDeleteTeacher(t)}
+                                className="ml-1 inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
+                                aria-label={`Delete ${t.teacherName}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination
+                  currentPage={teacherPagination.page}
+                  totalItems={teacherPagination.totalItems}
+                  pageSize={teacherPagination.pageSize}
+                  onPageChange={teacherPagination.setPage}
+                  onPageSizeChange={teacherPagination.setPageSize}
+                />
+              </div>
             </div>
           )}
         </>
@@ -470,85 +508,115 @@ export function TeachersPage() {
               onAction={openCreateAssign}
             />
           ) : (
-            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                      <th className="px-5 py-3">Assignment Code</th>
-                      <th className="px-5 py-3">School</th>
-                      <th className="px-5 py-3">Teacher</th>
-                      <th className="px-5 py-3">Subject</th>
-                      <th className="px-5 py-3 text-right">Classes</th>
-                      <th className="px-5 py-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {assignPagination.paginatedItems.map((st) => {
-                      const teacher = lookups.teacherMap.get(st.teacherCode);
-                      const subject = lookups.subjectMap.get(st.subjectCode);
-                      const linkedClasses = db.classes.filter(
-                        (c) => c.subjectTeachesCode === st.subjectTeachesCode
-                      ).length;
-
-                      return (
-                        <tr key={st.id} className="hover:bg-slate-50/70">
-                          <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
-                            {st.subjectTeachesCode}
-                          </td>
-                          <td className="px-5 py-3.5 text-sm text-slate-600">
-                            {lookups.schoolMap.get(st.schoolCode) ?? st.schoolCode}
-                          </td>
-                          <td className="px-5 py-3.5">
-                            <p className="font-semibold text-slate-900">
-                              {teacher?.teacherName ?? st.teacherCode}
-                            </p>
-                            <p className="font-mono text-[11px] text-slate-500">
-                              {st.teacherCode}
-                            </p>
-                          </td>
-                          <td className="px-5 py-3.5">
-                            <p className="font-medium text-slate-800">
-                              {subject?.subjectName ?? st.subjectCode}
-                            </p>
-                            <p className="font-mono text-[11px] text-slate-500">
-                              {st.subjectCode}
-                            </p>
-                          </td>
-                          <td className="px-5 py-3.5 text-right font-mono text-xs text-slate-700 tabular-nums">
-                            {linkedClasses}
-                          </td>
-                          <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => openEditAssign(st)}
-                              className="inline-flex rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                              aria-label={`Edit ${st.subjectTeachesCode}`}
-                            >
-                              <Pencil className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setPendingDeleteAssign(st)}
-                              className="ml-1 inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
-                              aria-label={`Delete ${st.subjectTeachesCode}`}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <Pagination
-                currentPage={assignPagination.page}
-                totalItems={assignPagination.totalItems}
-                pageSize={assignPagination.pageSize}
-                onPageChange={assignPagination.setPage}
-                onPageSizeChange={assignPagination.setPageSize}
+            <div className="space-y-3">
+              <BulkActionBar
+                selectedCount={assignSelection.selectedCount}
+                totalFilteredCount={filteredAssignments.length}
+                onSelectAllFiltered={() => assignSelection.selectIds(filteredAssignments.map((st) => st.id))}
+                onClear={assignSelection.clearSelection}
+                onDelete={() => setConfirmBulkDeleteAssign(true)}
+                deleteLabel="Remove Assignments"
               />
+              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                        <th className="w-10 px-4 py-3">
+                          <SelectAllCheckbox
+                            checked={assignSelection.isAllSelected}
+                            indeterminate={assignSelection.isSomeSelected}
+                            onChange={assignSelection.toggleAll}
+                            ariaLabel="Select all subject assignments on this page"
+                          />
+                        </th>
+                        <th className="px-5 py-3">Assignment Code</th>
+                        <th className="px-5 py-3">School</th>
+                        <th className="px-5 py-3">Teacher</th>
+                        <th className="px-5 py-3">Subject</th>
+                        <th className="px-5 py-3 text-right">Classes</th>
+                        <th className="px-5 py-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {assignPagination.paginatedItems.map((st) => {
+                        const teacher = lookups.teacherMap.get(st.teacherCode);
+                        const subject = lookups.subjectMap.get(st.subjectCode);
+                        const linkedClasses = db.classes.filter(
+                          (c) => c.subjectTeachesCode === st.subjectTeachesCode
+                        ).length;
+
+                        return (
+                          <tr
+                            key={st.id}
+                            className={`hover:bg-slate-50/70 ${assignSelection.isSelected(st.id) ? 'bg-blue-50/40' : ''}`}
+                          >
+                            <td className="w-10 px-4 py-3.5">
+                              <input
+                                type="checkbox"
+                                checked={assignSelection.isSelected(st.id)}
+                                onChange={() => assignSelection.toggleOne(st.id)}
+                                aria-label={`Select ${st.subjectTeachesCode}`}
+                                className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                              />
+                            </td>
+                            <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
+                              {st.subjectTeachesCode}
+                            </td>
+                            <td className="px-5 py-3.5 text-sm text-slate-600">
+                              {lookups.schoolMap.get(st.schoolCode) ?? st.schoolCode}
+                            </td>
+                            <td className="px-5 py-3.5">
+                              <p className="font-semibold text-slate-900">
+                                {teacher?.teacherName ?? st.teacherCode}
+                              </p>
+                              <p className="font-mono text-[11px] text-slate-500">
+                                {st.teacherCode}
+                              </p>
+                            </td>
+                            <td className="px-5 py-3.5">
+                              <p className="font-medium text-slate-800">
+                                {subject?.subjectName ?? st.subjectCode}
+                              </p>
+                              <p className="font-mono text-[11px] text-slate-500">
+                                {st.subjectCode}
+                              </p>
+                            </td>
+                            <td className="px-5 py-3.5 text-right font-mono text-xs text-slate-700 tabular-nums">
+                              {linkedClasses}
+                            </td>
+                            <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openEditAssign(st)}
+                                className="inline-flex rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                                aria-label={`Edit ${st.subjectTeachesCode}`}
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingDeleteAssign(st)}
+                                className="ml-1 inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
+                                aria-label={`Delete ${st.subjectTeachesCode}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination
+                  currentPage={assignPagination.page}
+                  totalItems={assignPagination.totalItems}
+                  pageSize={assignPagination.pageSize}
+                  onPageChange={assignPagination.setPage}
+                  onPageSizeChange={assignPagination.setPageSize}
+                />
+              </div>
             </div>
           )}
         </>
@@ -775,6 +843,32 @@ export function TeachersPage() {
             if (!res.ok) notify('error', 'Cannot remove assignment', res.error);
           }
           setPendingDeleteAssign(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDeleteTeachers}
+        title="Delete Selected Teachers"
+        message={`Delete ${teacherSelection.selectedCount} selected teacher(s)? Teachers linked to subject assignments or subscriptions will be skipped safely.`}
+        confirmLabel={`Delete (${teacherSelection.selectedCount})`}
+        onCancel={() => setConfirmBulkDeleteTeachers(false)}
+        onConfirm={() => {
+          bulkDeleteTeachers(teacherSelection.getSelectedArray());
+          teacherSelection.clearSelection();
+          setConfirmBulkDeleteTeachers(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDeleteAssign}
+        title="Remove Selected Subject Assignments"
+        message={`Remove ${assignSelection.selectedCount} selected subject assignment(s)? Assignments linked to classes will be skipped safely.`}
+        confirmLabel={`Remove (${assignSelection.selectedCount})`}
+        onCancel={() => setConfirmBulkDeleteAssign(false)}
+        onConfirm={() => {
+          bulkDeleteSubjectTeaches(assignSelection.getSelectedArray());
+          assignSelection.clearSelection();
+          setConfirmBulkDeleteAssign(false);
         }}
       />
     </div>

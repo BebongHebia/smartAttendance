@@ -12,7 +12,7 @@ export interface AdminUser {
   userCode: string;
   completeName: string;
   username: string;
-  passwordHash: string;
+  passwordHash?: string;
   role: 'Super Admin' | 'Admin';
 }
 

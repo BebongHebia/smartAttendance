@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { BookOpen, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { BulkActionBar, SelectAllCheckbox, useBulkSelection } from '../components/ui/BulkSelectionBar';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
@@ -9,12 +10,13 @@ import { Subject } from '../types/schema';
 import { generateCode, getNextId } from '../utils/formatters';
 
 export function SubjectsPage() {
-  const { db, addSubject, updateSubject, deleteSubject, notify } = useAppData();
+  const { db, addSubject, updateSubject, deleteSubject, bulkDeleteSubjects, notify } = useAppData();
   const [search, setSearch] = useState('');
   const [schoolFilter, setSchoolFilter] = useState('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Subject | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Subject | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   const [subjectCode, setSubjectCode] = useState('');
   const [schoolCode, setSchoolCode] = useState('');
@@ -40,6 +42,7 @@ export function SubjectsPage() {
   }, [db.subjects, search, schoolFilter, schoolMap]);
 
   const pagination = usePagination(filtered, 10);
+  const selection = useBulkSelection(pagination.paginatedItems, filtered);
 
   const openCreate = () => {
     setEditing(null);
@@ -137,11 +140,28 @@ export function SubjectsPage() {
           onAction={openCreate}
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="space-y-3">
+          <BulkActionBar
+            selectedCount={selection.selectedCount}
+            totalFilteredCount={filtered.length}
+            onSelectAllFiltered={() => selection.selectIds(filtered.map((s) => s.id))}
+            onClear={selection.clearSelection}
+            onDelete={() => setConfirmBulkDelete(true)}
+            deleteLabel="Delete Subjects"
+          />
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                <th className="w-10 px-4 py-3">
+                  <SelectAllCheckbox
+                    checked={selection.isAllSelected}
+                    indeterminate={selection.isSomeSelected}
+                    onChange={selection.toggleAll}
+                    ariaLabel="Select all subjects on this page"
+                  />
+                </th>
                 <th className="px-5 py-3">Subject Code</th>
                 <th className="px-5 py-3">Subject Name</th>
                 <th className="px-5 py-3">School</th>
@@ -153,7 +173,19 @@ export function SubjectsPage() {
               {pagination.paginatedItems.map((sub) => {
                 const classCount = db.classes.filter((c) => c.subjectCode === sub.subjectCode).length;
                 return (
-                  <tr key={sub.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={sub.id}
+                    className={`hover:bg-slate-50/70 ${selection.isSelected(sub.id) ? 'bg-blue-50/40' : ''}`}
+                  >
+                    <td className="w-10 px-4 py-3.5">
+                      <input
+                        type="checkbox"
+                        checked={selection.isSelected(sub.id)}
+                        onChange={() => selection.toggleOne(sub.id)}
+                        aria-label={`Select ${sub.subjectName}`}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                      />
+                    </td>
                     <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
                       {sub.subjectCode}
                     </td>
@@ -197,6 +229,7 @@ export function SubjectsPage() {
             onPageChange={pagination.setPage}
             onPageSizeChange={pagination.setPageSize}
           />
+          </div>
         </div>
       )}
 
@@ -279,6 +312,19 @@ export function SubjectsPage() {
             if (!res.ok) notify('error', 'Cannot delete subject', res.error);
           }
           setPendingDelete(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDelete}
+        title="Delete Selected Subjects"
+        message={`Delete ${selection.selectedCount} selected subject(s)? Subjects linked to classes or teaching assignments will be skipped safely.`}
+        confirmLabel={`Delete (${selection.selectedCount})`}
+        onCancel={() => setConfirmBulkDelete(false)}
+        onConfirm={() => {
+          bulkDeleteSubjects(selection.getSelectedArray());
+          selection.clearSelection();
+          setConfirmBulkDelete(false);
         }}
       />
     </div>

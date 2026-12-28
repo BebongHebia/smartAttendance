@@ -11,19 +11,18 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { BulkActionBar, SelectAllCheckbox, useBulkSelection } from '../components/ui/BulkSelectionBar';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
 import { Pagination, usePagination } from '../components/ui/Pagination';
-import { StatusText } from '../components/ui/StatusText';
 import { useAppData } from '../context/AppDataContext';
-import { ClassRecord, Subscription } from '../types/schema';
+import { ClassRecord } from '../types/schema';
 import {
   SCHEDULE_WEEKDAYS,
   formatScheduleString,
   generateCode,
   getNextId,
-  getSubscriptionStatus,
   minutesToTime24,
   parseSchedule,
   schedulesOverlap,
@@ -41,20 +40,13 @@ interface ScheduleConflict {
   overlapDays: string[];
 }
 
-function getLatestSub(subscriptions: Subscription[], teacherCode?: string) {
-  if (!teacherCode) return null;
-  const matches = subscriptions.filter((s) => s.teacherCode === teacherCode);
-  if (matches.length === 0) return null;
-  const best = matches.reduce((a, b) => (b.dateExpired > a.dateExpired ? b : a));
-  return { sub: best, ...getSubscriptionStatus(best.dateAcquired, best.dateExpired) };
-}
-
 export function ClassesPage() {
   const {
     db,
     addClass,
     updateClass,
     deleteClass,
+    bulkDeleteClasses,
     getDetailsCodeForSySection,
     openAttendanceForClass,
     notify,
@@ -63,10 +55,12 @@ export function ClassesPage() {
   const [viewMode, setViewMode] = useState<'table' | 'timetable'>('table');
   const [search, setSearch] = useState('');
   const [schoolFilter, setSchoolFilter] = useState('ALL');
+  const [teacherFilter, setTeacherFilter] = useState('ALL');
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ClassRecord | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ClassRecord | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   // Cascading form fields: School -> School Year -> Assigned Section + Subject -> Teacher (subjectTeachesCode)
   const [classSchoolCode, setClassSchoolCode] = useState('');
@@ -148,14 +142,23 @@ export function ClassesPage() {
     };
   }, [db, getDetailsCodeForSySection]);
 
+  const filterTeachers = useMemo(() => {
+    const list =
+      schoolFilter === 'ALL'
+        ? db.teachers
+        : db.teachers.filter((t) => t.schoolCode === schoolFilter);
+    return [...list].sort((a, b) => a.teacherName.localeCompare(b.teacherName));
+  }, [db.teachers, schoolFilter]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return db.classes.filter((cls) => {
       const sub = lookups.subjectMap.get(cls.subjectCode);
+      const st = lookups.subjectTeachMap.get(cls.subjectTeachesCode);
       if (schoolFilter !== 'ALL' && sub?.schoolCode !== schoolFilter) return false;
+      if (teacherFilter !== 'ALL' && st?.teacherCode !== teacherFilter) return false;
       if (!q) return true;
       const rosterLabel = lookups.rosterOptionsMap.get(cls.sySectionDetailsCode)?.label ?? '';
-      const st = lookups.subjectTeachMap.get(cls.subjectTeachesCode);
       const teacherName = st ? lookups.teacherMap.get(st.teacherCode)?.teacherName ?? '' : '';
       return [
         cls.classCode,
@@ -170,9 +173,10 @@ export function ClassesPage() {
         .toLowerCase()
         .includes(q);
     });
-  }, [db.classes, search, schoolFilter, lookups]);
+  }, [db.classes, search, schoolFilter, teacherFilter, lookups]);
 
   const pagination = usePagination(filtered, 10);
+  const selection = useBulkSelection(pagination.paginatedItems, filtered);
 
   // Cascading modal options
   const modalSchoolYears = useMemo(() => {
@@ -219,15 +223,13 @@ export function ClassesPage() {
       .filter((st) => st.schoolCode === classSchoolCode && st.subjectCode === subjectCode)
       .map((st) => {
         const teacher = lookups.teacherMap.get(st.teacherCode);
-        const subInfo = getLatestSub(db.subscriptions, st.teacherCode);
         return {
           ...st,
           teacherName: teacher?.teacherName ?? st.teacherCode,
           teacherStatus: teacher?.status ?? 'Active',
-          subStatus: subInfo?.status ?? null,
         };
       });
-  }, [db.subject_teaches, db.subscriptions, classSchoolCode, subjectCode, lookups.teacherMap]);
+  }, [db.subject_teaches, classSchoolCode, subjectCode, lookups.teacherMap]);
 
   // Automated Conflict Detection
   const scheduleAnalysis = useMemo(() => {
@@ -344,7 +346,6 @@ export function ClassesPage() {
       (ClassRecord & {
         subjectName: string;
         teacherName: string;
-        teacherSubExpired: boolean;
         sectionLabel: string;
         timeRange: string;
         startHour: number;
@@ -361,8 +362,6 @@ export function ClassesPage() {
       const teacherName = st
         ? lookups.teacherMap.get(st.teacherCode)?.teacherName ?? st.teacherCode
         : 'Unassigned';
-      const subInfo = getLatestSub(db.subscriptions, st?.teacherCode);
-      const teacherSubExpired = !subInfo || subInfo.status === 'Expired';
 
       parsed.days.forEach((day) => {
         const list = map.get(day);
@@ -371,7 +370,6 @@ export function ClassesPage() {
             ...cls,
             subjectName: sub?.subjectName ?? cls.subjectCode,
             teacherName,
-            teacherSubExpired,
             sectionLabel,
             timeRange: parsed.timeRange || cls.schedule,
             startHour: parsed.startHour,
@@ -382,7 +380,7 @@ export function ClassesPage() {
 
     map.forEach((list) => list.sort((a, b) => a.startHour - b.startHour));
     return map;
-  }, [filtered, lookups, db.subscriptions]);
+  }, [filtered, lookups]);
 
   const syncSchedule = (days: string[], start: string, end: string) => {
     setSchedule(formatScheduleString(days, start, end));
@@ -602,6 +600,7 @@ export function ClassesPage() {
             value={schoolFilter}
             onChange={(e) => {
               setSchoolFilter(e.target.value);
+              setTeacherFilter('ALL');
               pagination.resetPage();
             }}
             className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-blue-600 focus:outline-none"
@@ -610,6 +609,24 @@ export function ClassesPage() {
             {db.schools.map((s) => (
               <option key={s.id} value={s.schoolCode}>
                 {s.schoolName}
+              </option>
+            ))}
+          </select>
+          <select
+            value={teacherFilter}
+            onChange={(e) => {
+              setTeacherFilter(e.target.value);
+              pagination.resetPage();
+            }}
+            disabled={filterTeachers.length === 0}
+            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 disabled:bg-slate-50 disabled:text-slate-400 focus:border-blue-600 focus:outline-none"
+          >
+            <option value="ALL">
+              {filterTeachers.length === 0 ? 'No Teachers' : 'All Teachers'}
+            </option>
+            {filterTeachers.map((t) => (
+              <option key={t.id} value={t.teacherCode}>
+                {t.teacherName}
               </option>
             ))}
           </select>
@@ -650,114 +667,131 @@ export function ClassesPage() {
           onAction={openCreate}
         />
       ) : viewMode === 'table' ? (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                  <th className="px-5 py-3">Class Code</th>
-                  <th className="px-5 py-3">Subject</th>
-                  <th className="px-5 py-3">Teacher</th>
-                  <th className="px-5 py-3">Section Roster</th>
-                  <th className="px-5 py-3">Schedule</th>
-                  <th className="px-5 py-3 text-right">Students</th>
-                  <th className="px-5 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {pagination.paginatedItems.map((cls) => {
-                  const sub = lookups.subjectMap.get(cls.subjectCode);
-                  const roster = lookups.rosterOptionsMap.get(cls.sySectionDetailsCode);
-                  const st = lookups.subjectTeachMap.get(cls.subjectTeachesCode);
-                  const teacher = st ? lookups.teacherMap.get(st.teacherCode) : undefined;
-                  const subInfo = getLatestSub(db.subscriptions, st?.teacherCode);
-
-                  return (
-                    <tr key={cls.id} className="hover:bg-slate-50/70">
-                      <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
-                        {cls.classCode}
-                      </td>
-                      <td className="px-5 py-3.5">
-                        <p className="font-semibold text-slate-900">
-                          {sub?.subjectName ?? cls.subjectCode}
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          {sub ? lookups.schoolMap.get(sub.schoolCode) : ''}
-                        </p>
-                      </td>
-                      <td className="px-5 py-3.5">
-                        <p className="text-xs font-semibold text-slate-800">
-                          {teacher?.teacherName ?? 'Unassigned'}
-                        </p>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-[11px] text-slate-500">
-                            {cls.subjectTeachesCode || '—'}
-                          </span>
-                          {(!subInfo || subInfo.status === 'Expired') && teacher && (
-                            <span className="text-[11px] font-medium text-red-700">
-                              {subInfo ? 'Sub expired' : 'No sub'}
-                            </span>
-                          )}
-                          {subInfo && subInfo.status === 'Expiring Soon' && (
-                            <span className="text-[11px] font-medium text-amber-700">
-                              Sub expiring
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-5 py-3.5">
-                        <p className="text-xs font-medium text-slate-800">
-                          {roster?.label ?? cls.sySectionDetailsCode}
-                        </p>
-                        <p className="font-mono text-[11px] text-slate-500">
-                          {cls.sySectionDetailsCode}
-                        </p>
-                      </td>
-                      <td className="px-5 py-3.5 font-mono text-xs text-slate-700 whitespace-nowrap tabular-nums">
-                        {cls.schedule}
-                      </td>
-                      <td className="px-5 py-3.5 text-right font-mono text-xs text-slate-700 tabular-nums">
-                        {roster?.studentCount ?? 0}
-                      </td>
-                      <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openAttendanceForClass(cls.classCode)}
-                          className="mr-2 inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50 transition-colors"
-                        >
-                          <ClipboardCheck className="h-3.5 w-3.5" />
-                          Attendance
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEdit(cls)}
-                          className="inline-flex rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                          aria-label={`Edit ${cls.classCode}`}
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPendingDelete(cls)}
-                          className="ml-1 inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
-                          aria-label={`Delete ${cls.classCode}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <Pagination
-            currentPage={pagination.page}
-            totalItems={pagination.totalItems}
-            pageSize={pagination.pageSize}
-            onPageChange={pagination.setPage}
-            onPageSizeChange={pagination.setPageSize}
+        <div className="space-y-3">
+          <BulkActionBar
+            selectedCount={selection.selectedCount}
+            totalFilteredCount={filtered.length}
+            onSelectAllFiltered={() => selection.selectIds(filtered.map((cls) => cls.id))}
+            onClear={selection.clearSelection}
+            onDelete={() => setConfirmBulkDelete(true)}
+            deleteLabel="Delete Classes"
           />
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <th className="w-10 px-4 py-3">
+                      <SelectAllCheckbox
+                        checked={selection.isAllSelected}
+                        indeterminate={selection.isSomeSelected}
+                        onChange={selection.toggleAll}
+                        ariaLabel="Select all classes on this page"
+                      />
+                    </th>
+                    <th className="px-5 py-3">Class Code</th>
+                    <th className="px-5 py-3">Subject</th>
+                    <th className="px-5 py-3">Teacher</th>
+                    <th className="px-5 py-3">Section Roster</th>
+                    <th className="px-5 py-3">Schedule</th>
+                    <th className="px-5 py-3 text-right">Students</th>
+                    <th className="px-5 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {pagination.paginatedItems.map((cls) => {
+                    const sub = lookups.subjectMap.get(cls.subjectCode);
+                    const roster = lookups.rosterOptionsMap.get(cls.sySectionDetailsCode);
+                    const st = lookups.subjectTeachMap.get(cls.subjectTeachesCode);
+                    const teacher = st ? lookups.teacherMap.get(st.teacherCode) : undefined;
+
+                    return (
+                      <tr
+                        key={cls.id}
+                        className={`hover:bg-slate-50/70 ${selection.isSelected(cls.id) ? 'bg-blue-50/40' : ''}`}
+                      >
+                        <td className="w-10 px-4 py-3.5">
+                          <input
+                            type="checkbox"
+                            checked={selection.isSelected(cls.id)}
+                            onChange={() => selection.toggleOne(cls.id)}
+                            aria-label={`Select ${cls.classCode}`}
+                            className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                          />
+                        </td>
+                        <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
+                          {cls.classCode}
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <p className="font-semibold text-slate-900">
+                            {sub?.subjectName ?? cls.subjectCode}
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            {sub ? lookups.schoolMap.get(sub.schoolCode) : ''}
+                          </p>
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <p className="text-xs font-semibold text-slate-800">
+                            {teacher?.teacherName ?? 'Unassigned'}
+                          </p>
+                          <p className="font-mono text-[11px] text-slate-500">
+                            {cls.subjectTeachesCode || '—'}
+                          </p>
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <p className="text-xs font-medium text-slate-800">
+                            {roster?.label ?? cls.sySectionDetailsCode}
+                          </p>
+                          <p className="font-mono text-[11px] text-slate-500">
+                            {cls.sySectionDetailsCode}
+                          </p>
+                        </td>
+                        <td className="px-5 py-3.5 font-mono text-xs text-slate-700 whitespace-nowrap tabular-nums">
+                          {cls.schedule}
+                        </td>
+                        <td className="px-5 py-3.5 text-right font-mono text-xs text-slate-700 tabular-nums">
+                          {roster?.studentCount ?? 0}
+                        </td>
+                        <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => openAttendanceForClass(cls.classCode)}
+                            className="mr-2 inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50 transition-colors"
+                          >
+                            <ClipboardCheck className="h-3.5 w-3.5" />
+                            Attendance
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(cls)}
+                            className="inline-flex rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                            aria-label={`Edit ${cls.classCode}`}
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(cls)}
+                            className="ml-1 inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
+                            aria-label={`Delete ${cls.classCode}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              currentPage={pagination.page}
+              totalItems={pagination.totalItems}
+              pageSize={pagination.pageSize}
+              onPageChange={pagination.setPage}
+              onPageSizeChange={pagination.setPageSize}
+            />
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
@@ -788,9 +822,6 @@ export function ClassesPage() {
                         </p>
                         <p className="text-[11px] text-slate-600 truncate">
                           {item.teacherName}
-                          {item.teacherSubExpired && (
-                            <span className="ml-1 font-medium text-red-700">· Expired</span>
-                          )}
                         </p>
                         <p className="text-[11px] text-slate-400 truncate">
                           {item.classCode} · {item.sectionLabel}
@@ -959,7 +990,6 @@ export function ClassesPage() {
                 {modalTeachingAssignments.map((st) => (
                   <option key={st.id} value={st.subjectTeachesCode}>
                     {st.teacherName} ({st.subjectTeachesCode})
-                    {st.subStatus ? ` · ${st.subStatus}` : ' · No Sub'}
                   </option>
                 ))}
               </select>
@@ -974,28 +1004,6 @@ export function ClassesPage() {
               </span>
             </div>
           )}
-
-          {subjectTeachesCode && (() => {
-            const match = modalTeachingAssignments.find(
-              (m) => m.subjectTeachesCode === subjectTeachesCode
-            );
-            if (!match) return null;
-            return (
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-                <span className="text-slate-600">
-                  Selected teacher: <strong className="text-slate-900">{match.teacherName}</strong>
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="text-slate-500">Access:</span>
-                  {match.subStatus ? (
-                    <StatusText status={match.subStatus} />
-                  ) : (
-                    <span className="font-semibold text-red-700">No subscription</span>
-                  )}
-                </span>
-              </div>
-            );
-          })()}
 
           {/* Interactive Schedule Builder + Automated Free-Slot Suggestions */}
           <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5">
@@ -1202,6 +1210,19 @@ export function ClassesPage() {
             if (!res.ok) notify('error', 'Cannot delete class', res.error);
           }
           setPendingDelete(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDelete}
+        title="Delete Selected Classes"
+        message={`Delete ${selection.selectedCount} selected class(es)? Classes with existing attendance sessions will be skipped safely.`}
+        confirmLabel={`Delete (${selection.selectedCount})`}
+        onCancel={() => setConfirmBulkDelete(false)}
+        onConfirm={() => {
+          bulkDeleteClasses(selection.getSelectedArray());
+          selection.clearSelection();
+          setConfirmBulkDelete(false);
         }}
       />
     </div>

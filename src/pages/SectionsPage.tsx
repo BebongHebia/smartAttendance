@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Layers, Pencil, Plus, Search, Trash2, UserMinus, UserPlus } from 'lucide-react';
+import { BulkActionBar, SelectAllCheckbox, useBulkSelection } from '../components/ui/BulkSelectionBar';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
@@ -26,11 +27,14 @@ export function SectionsPage() {
     addSection,
     updateSection,
     deleteSection,
+    bulkDeleteSections,
     addSchoolYearSection,
     updateSchoolYearSection,
     deleteSchoolYearSection,
+    bulkDeleteSchoolYearSections,
     enrollStudentInSection,
     unenrollStudentFromSection,
+    bulkUnenrollStudents,
     getDetailsCodeForSySection,
     notify,
   } = useAppData();
@@ -65,6 +69,10 @@ export function SectionsPage() {
   const [selectedSySectionId, setSelectedSySectionId] = useState<number>(0);
   const [studentToEnroll, setStudentToEnroll] = useState('');
   const [customDetailsCode, setCustomDetailsCode] = useState('');
+
+  const [confirmBulkDeleteSec, setConfirmBulkDeleteSec] = useState(false);
+  const [confirmBulkDeleteAssign, setConfirmBulkDeleteAssign] = useState(false);
+  const [confirmBulkUnenroll, setConfirmBulkUnenroll] = useState(false);
 
   const schoolMap = useMemo(
     () => new Map(db.schools.map((s) => [s.schoolCode, s.schoolName])),
@@ -165,6 +173,10 @@ export function SectionsPage() {
   const sectionsPagination = usePagination(filteredSections, 10);
   const assignmentsPagination = usePagination(filteredAssignments, 10);
   const rosterPagination = usePagination(activeRosterDetails, 10);
+
+  const secSelection = useBulkSelection(sectionsPagination.paginatedItems, filteredSections);
+  const assignSelection = useBulkSelection(assignmentsPagination.paginatedItems, filteredAssignments);
+  const rosterSelection = useBulkSelection(rosterPagination.paginatedItems, activeRosterDetails);
 
   const openCreateSection = () => {
     setEditingSec(null);
@@ -414,72 +426,102 @@ export function SectionsPage() {
             onAction={openCreateSection}
           />
         ) : (
-          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                    <th className="px-5 py-3">Section Code</th>
-                    <th className="px-5 py-3">Section Name</th>
-                    <th className="px-5 py-3">School</th>
-                    <th className="px-5 py-3 text-right">SY Offerings</th>
-                    <th className="px-5 py-3">Status</th>
-                    <th className="px-5 py-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {sectionsPagination.paginatedItems.map((sec) => {
-                    const offerings = db.school_year_sections.filter(
-                      (sys) => sys.sectionCode === sec.sectionCode
-                    ).length;
-                    return (
-                      <tr key={sec.id} className="hover:bg-slate-50/70">
-                        <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
-                          {sec.sectionCode}
-                        </td>
-                        <td className="px-5 py-3.5 font-semibold text-slate-900">
-                          {sec.section}
-                        </td>
-                        <td className="px-5 py-3.5 text-slate-600">
-                          {schoolMap.get(sec.schoolCode) ?? sec.schoolCode}
-                        </td>
-                        <td className="px-5 py-3.5 text-right font-mono text-xs text-slate-700 tabular-nums">
-                          {offerings}
-                        </td>
-                        <td className="px-5 py-3.5 whitespace-nowrap">
-                          <StatusText status={sec.status} />
-                        </td>
-                        <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => openEditSection(sec)}
-                            className="inline-flex rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                            aria-label={`Edit ${sec.section}`}
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPendingDeleteSec(sec)}
-                            className="ml-1 inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
-                            aria-label={`Delete ${sec.section}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <Pagination
-              currentPage={sectionsPagination.page}
-              totalItems={sectionsPagination.totalItems}
-              pageSize={sectionsPagination.pageSize}
-              onPageChange={sectionsPagination.setPage}
-              onPageSizeChange={sectionsPagination.setPageSize}
+          <div className="space-y-3">
+            <BulkActionBar
+              selectedCount={secSelection.selectedCount}
+              totalFilteredCount={filteredSections.length}
+              onSelectAllFiltered={() => secSelection.selectIds(filteredSections.map((s) => s.id))}
+              onClear={secSelection.clearSelection}
+              onDelete={() => setConfirmBulkDeleteSec(true)}
+              deleteLabel="Delete Sections"
             />
+            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                      <th className="w-10 px-4 py-3">
+                        <SelectAllCheckbox
+                          checked={secSelection.isAllSelected}
+                          indeterminate={secSelection.isSomeSelected}
+                          onChange={secSelection.toggleAll}
+                          ariaLabel="Select all sections on this page"
+                        />
+                      </th>
+                      <th className="px-5 py-3">Section Code</th>
+                      <th className="px-5 py-3">Section Name</th>
+                      <th className="px-5 py-3">School</th>
+                      <th className="px-5 py-3 text-right">SY Offerings</th>
+                      <th className="px-5 py-3">Status</th>
+                      <th className="px-5 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {sectionsPagination.paginatedItems.map((sec) => {
+                      const offerings = db.school_year_sections.filter(
+                        (sys) => sys.sectionCode === sec.sectionCode
+                      ).length;
+                      return (
+                        <tr
+                          key={sec.id}
+                          className={`hover:bg-slate-50/70 ${secSelection.isSelected(sec.id) ? 'bg-blue-50/40' : ''}`}
+                        >
+                          <td className="w-10 px-4 py-3.5">
+                            <input
+                              type="checkbox"
+                              checked={secSelection.isSelected(sec.id)}
+                              onChange={() => secSelection.toggleOne(sec.id)}
+                              aria-label={`Select ${sec.section}`}
+                              className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                            />
+                          </td>
+                          <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
+                            {sec.sectionCode}
+                          </td>
+                          <td className="px-5 py-3.5 font-semibold text-slate-900">
+                            {sec.section}
+                          </td>
+                          <td className="px-5 py-3.5 text-slate-600">
+                            {schoolMap.get(sec.schoolCode) ?? sec.schoolCode}
+                          </td>
+                          <td className="px-5 py-3.5 text-right font-mono text-xs text-slate-700 tabular-nums">
+                            {offerings}
+                          </td>
+                          <td className="px-5 py-3.5 whitespace-nowrap">
+                            <StatusText status={sec.status} />
+                          </td>
+                          <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => openEditSection(sec)}
+                              className="inline-flex rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                              aria-label={`Edit ${sec.section}`}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteSec(sec)}
+                              className="ml-1 inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
+                              aria-label={`Delete ${sec.section}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                currentPage={sectionsPagination.page}
+                totalItems={sectionsPagination.totalItems}
+                pageSize={sectionsPagination.pageSize}
+                onPageChange={sectionsPagination.setPage}
+                onPageSizeChange={sectionsPagination.setPageSize}
+              />
+            </div>
           </div>
         ))}
 
@@ -493,87 +535,117 @@ export function SectionsPage() {
             onAction={openCreateAssign}
           />
         ) : (
-          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                    <th className="px-5 py-3">School Year</th>
-                    <th className="px-5 py-3">School</th>
-                    <th className="px-5 py-3">Grade Level</th>
-                    <th className="px-5 py-3">Section</th>
-                    <th className="px-5 py-3">Roster Code</th>
-                    <th className="px-5 py-3 text-right">Enrolled</th>
-                    <th className="px-5 py-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {assignmentsPagination.paginatedItems.map((sys) => {
-                    const sy = syMap.get(sys.syCode);
-                    const sec = sectionMap.get(sys.sectionCode);
-                    const enrolledCount = db.school_year_section_details.filter(
-                      (d) => d.sySectionId === sys.id
-                    ).length;
-                    const detailsCode = getDetailsCodeForSySection(sys.id);
-                    return (
-                      <tr key={sys.id} className="hover:bg-slate-50/70">
-                        <td className="px-5 py-3.5 tabular-nums">
-                          <p className="font-medium text-slate-900">{sy?.schoolYear ?? sys.syCode}</p>
-                          <p className="font-mono text-xs text-slate-500">{sys.syCode}</p>
-                        </td>
-                        <td className="px-5 py-3.5 text-xs text-slate-600">
-                          {sy ? schoolMap.get(sy.schoolCode) : '—'}
-                        </td>
-                        <td className="px-5 py-3.5 font-medium text-slate-900 whitespace-nowrap">
-                          {sys.grade_level}
-                        </td>
-                        <td className="px-5 py-3.5 text-slate-700">
-                          {sec?.section ?? sys.sectionCode}
-                        </td>
-                        <td className="px-5 py-3.5 font-mono text-xs text-slate-600 whitespace-nowrap">
-                          {detailsCode}
-                        </td>
-                        <td className="px-5 py-3.5 text-right font-mono text-xs font-semibold text-slate-800 tabular-nums">
-                          {enrolledCount}
-                        </td>
-                        <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => handleManageRosterShortcut(sys)}
-                            className="mr-2 text-xs font-semibold text-blue-700 hover:text-blue-800"
-                          >
-                            Manage Roster
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openEditAssign(sys)}
-                            className="inline-flex rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                            aria-label="Edit assignment"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPendingDeleteAssign(sys)}
-                            className="ml-1 inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
-                            aria-label="Delete assignment"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <Pagination
-              currentPage={assignmentsPagination.page}
-              totalItems={assignmentsPagination.totalItems}
-              pageSize={assignmentsPagination.pageSize}
-              onPageChange={assignmentsPagination.setPage}
-              onPageSizeChange={assignmentsPagination.setPageSize}
+          <div className="space-y-3">
+            <BulkActionBar
+              selectedCount={assignSelection.selectedCount}
+              totalFilteredCount={filteredAssignments.length}
+              onSelectAllFiltered={() => assignSelection.selectIds(filteredAssignments.map((a) => a.id))}
+              onClear={assignSelection.clearSelection}
+              onDelete={() => setConfirmBulkDeleteAssign(true)}
+              deleteLabel="Remove Assignments"
             />
+            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                      <th className="w-10 px-4 py-3">
+                        <SelectAllCheckbox
+                          checked={assignSelection.isAllSelected}
+                          indeterminate={assignSelection.isSomeSelected}
+                          onChange={assignSelection.toggleAll}
+                          ariaLabel="Select all assignments on this page"
+                        />
+                      </th>
+                      <th className="px-5 py-3">School Year</th>
+                      <th className="px-5 py-3">School</th>
+                      <th className="px-5 py-3">Grade Level</th>
+                      <th className="px-5 py-3">Section</th>
+                      <th className="px-5 py-3">Roster Code</th>
+                      <th className="px-5 py-3 text-right">Enrolled</th>
+                      <th className="px-5 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {assignmentsPagination.paginatedItems.map((sys) => {
+                      const sy = syMap.get(sys.syCode);
+                      const sec = sectionMap.get(sys.sectionCode);
+                      const enrolledCount = db.school_year_section_details.filter(
+                        (d) => d.sySectionId === sys.id
+                      ).length;
+                      const detailsCode = getDetailsCodeForSySection(sys.id);
+                      return (
+                        <tr
+                          key={sys.id}
+                          className={`hover:bg-slate-50/70 ${assignSelection.isSelected(sys.id) ? 'bg-blue-50/40' : ''}`}
+                        >
+                          <td className="w-10 px-4 py-3.5">
+                            <input
+                              type="checkbox"
+                              checked={assignSelection.isSelected(sys.id)}
+                              onChange={() => assignSelection.toggleOne(sys.id)}
+                              aria-label={`Select assignment ${sec?.section ?? sys.sectionCode}`}
+                              className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                            />
+                          </td>
+                          <td className="px-5 py-3.5 tabular-nums">
+                            <p className="font-medium text-slate-900">{sy?.schoolYear ?? sys.syCode}</p>
+                            <p className="font-mono text-xs text-slate-500">{sys.syCode}</p>
+                          </td>
+                          <td className="px-5 py-3.5 text-xs text-slate-600">
+                            {sy ? schoolMap.get(sy.schoolCode) : '—'}
+                          </td>
+                          <td className="px-5 py-3.5 font-medium text-slate-900 whitespace-nowrap">
+                            {sys.grade_level}
+                          </td>
+                          <td className="px-5 py-3.5 text-slate-700">
+                            {sec?.section ?? sys.sectionCode}
+                          </td>
+                          <td className="px-5 py-3.5 font-mono text-xs text-slate-600 whitespace-nowrap">
+                            {detailsCode}
+                          </td>
+                          <td className="px-5 py-3.5 text-right font-mono text-xs font-semibold text-slate-800 tabular-nums">
+                            {enrolledCount}
+                          </td>
+                          <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => handleManageRosterShortcut(sys)}
+                              className="mr-2 text-xs font-semibold text-blue-700 hover:text-blue-800"
+                            >
+                              Manage Roster
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditAssign(sys)}
+                              className="inline-flex rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                              aria-label="Edit assignment"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteAssign(sys)}
+                              className="ml-1 inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
+                              aria-label="Delete assignment"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                currentPage={assignmentsPagination.page}
+                totalItems={assignmentsPagination.totalItems}
+                pageSize={assignmentsPagination.pageSize}
+                onPageChange={assignmentsPagination.setPage}
+                onPageSizeChange={assignmentsPagination.setPageSize}
+              />
+            </div>
           </div>
         ))}
 
@@ -710,78 +782,108 @@ export function SectionsPage() {
               description="Follow the steps above to view the enrolled student roster and enroll active students belonging to that school."
             />
           ) : (
-            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-                <p className="text-sm font-semibold text-slate-900">
-                  Enrolled Students ({activeRosterDetails.length})
-                </p>
-                <p className="font-mono text-xs text-slate-500">
-                  {activeDetailsCode}
-                </p>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                      <th className="px-5 py-3">Student Code</th>
-                      <th className="px-5 py-3">Complete Name</th>
-                      <th className="px-5 py-3">Sex</th>
-                      <th className="px-5 py-3">Parent / Guardian</th>
-                      <th className="px-5 py-3">Details Code</th>
-                      <th className="px-5 py-3 text-right">Remove</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {activeRosterDetails.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="px-5 py-10 text-center text-sm text-slate-400">
-                          No students enrolled in this section yet. Use the selector above to enroll students.
-                        </td>
-                      </tr>
-                    ) : (
-                      rosterPagination.paginatedItems.map((detail) => {
-                        const student = studentMap.get(detail.studentCode);
-                        return (
-                          <tr key={detail.id} className="hover:bg-slate-50/70">
-                            <td className="px-5 py-3 font-mono text-xs text-slate-600 whitespace-nowrap">
-                              {detail.studentCode}
-                            </td>
-                            <td className="px-5 py-3 font-medium text-slate-900">
-                              {student?.completeName ?? 'Unknown student'}
-                            </td>
-                            <td className="px-5 py-3 text-xs text-slate-600">
-                              {student?.sex ?? '—'}
-                            </td>
-                            <td className="px-5 py-3 text-xs text-slate-600">
-                              {student?.parentName ?? '—'} · {student?.parentPhone ?? '—'}
-                            </td>
-                            <td className="px-5 py-3 font-mono text-xs text-slate-500">
-                              {detail.sySectionDetailsCode}
-                            </td>
-                            <td className="px-5 py-3 text-right">
-                              <button
-                                type="button"
-                                onClick={() => unenrollStudentFromSection(detail.id)}
-                                className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 transition-colors"
-                              >
-                                <UserMinus className="h-3.5 w-3.5" />
-                                Remove
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              <Pagination
-                currentPage={rosterPagination.page}
-                totalItems={rosterPagination.totalItems}
-                pageSize={rosterPagination.pageSize}
-                onPageChange={rosterPagination.setPage}
-                onPageSizeChange={rosterPagination.setPageSize}
+            <div className="space-y-3">
+              <BulkActionBar
+                selectedCount={rosterSelection.selectedCount}
+                totalFilteredCount={activeRosterDetails.length}
+                onSelectAllFiltered={() => rosterSelection.selectIds(activeRosterDetails.map((d) => d.id))}
+                onClear={rosterSelection.clearSelection}
+                onDelete={() => setConfirmBulkUnenroll(true)}
+                deleteLabel="Remove Selected"
               />
+              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+                  <p className="text-sm font-semibold text-slate-900">
+                    Enrolled Students ({activeRosterDetails.length})
+                  </p>
+                  <p className="font-mono text-xs text-slate-500">
+                    {activeDetailsCode}
+                  </p>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                        <th className="w-10 px-4 py-3">
+                          <SelectAllCheckbox
+                            checked={rosterSelection.isAllSelected}
+                            indeterminate={rosterSelection.isSomeSelected}
+                            onChange={rosterSelection.toggleAll}
+                            ariaLabel="Select all enrolled students on this page"
+                          />
+                        </th>
+                        <th className="px-5 py-3">Student Code</th>
+                        <th className="px-5 py-3">Complete Name</th>
+                        <th className="px-5 py-3">Sex</th>
+                        <th className="px-5 py-3">Parent / Guardian</th>
+                        <th className="px-5 py-3">Details Code</th>
+                        <th className="px-5 py-3 text-right">Remove</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {activeRosterDetails.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-5 py-10 text-center text-sm text-slate-400">
+                            No students enrolled in this section yet. Use the selector above to enroll students.
+                          </td>
+                        </tr>
+                      ) : (
+                        rosterPagination.paginatedItems.map((detail) => {
+                          const student = studentMap.get(detail.studentCode);
+                          return (
+                            <tr
+                              key={detail.id}
+                              className={`hover:bg-slate-50/70 ${rosterSelection.isSelected(detail.id) ? 'bg-blue-50/40' : ''}`}
+                            >
+                              <td className="w-10 px-4 py-3">
+                                <input
+                                  type="checkbox"
+                                  checked={rosterSelection.isSelected(detail.id)}
+                                  onChange={() => rosterSelection.toggleOne(detail.id)}
+                                  aria-label={`Select ${student?.completeName ?? detail.studentCode}`}
+                                  className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                                />
+                              </td>
+                              <td className="px-5 py-3 font-mono text-xs text-slate-600 whitespace-nowrap">
+                                {detail.studentCode}
+                              </td>
+                              <td className="px-5 py-3 font-medium text-slate-900">
+                                {student?.completeName ?? 'Unknown student'}
+                              </td>
+                              <td className="px-5 py-3 text-xs text-slate-600">
+                                {student?.sex ?? '—'}
+                              </td>
+                              <td className="px-5 py-3 text-xs text-slate-600">
+                                {student?.parentName ?? '—'} · {student?.parentPhone ?? '—'}
+                              </td>
+                              <td className="px-5 py-3 font-mono text-xs text-slate-500">
+                                {detail.sySectionDetailsCode}
+                              </td>
+                              <td className="px-5 py-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => unenrollStudentFromSection(detail.id)}
+                                  className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 transition-colors"
+                                >
+                                  <UserMinus className="h-3.5 w-3.5" />
+                                  Remove
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination
+                  currentPage={rosterPagination.page}
+                  totalItems={rosterPagination.totalItems}
+                  pageSize={rosterPagination.pageSize}
+                  onPageChange={rosterPagination.setPage}
+                  onPageSizeChange={rosterPagination.setPageSize}
+                />
+              </div>
             </div>
           )}
         </div>
@@ -1020,6 +1122,45 @@ export function SectionsPage() {
             if (!res.ok) notify('error', 'Cannot remove assignment', res.error);
           }
           setPendingDeleteAssign(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDeleteSec}
+        title="Delete Selected Sections"
+        message={`Delete ${secSelection.selectedCount} selected section(s)? Sections assigned to a school year will be skipped safely.`}
+        confirmLabel={`Delete (${secSelection.selectedCount})`}
+        onCancel={() => setConfirmBulkDeleteSec(false)}
+        onConfirm={() => {
+          bulkDeleteSections(secSelection.getSelectedArray());
+          secSelection.clearSelection();
+          setConfirmBulkDeleteSec(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDeleteAssign}
+        title="Remove Selected Assignments"
+        message={`Remove ${assignSelection.selectedCount} selected school year section assignment(s)? Assignments with enrolled students or classes will be skipped safely.`}
+        confirmLabel={`Remove (${assignSelection.selectedCount})`}
+        onCancel={() => setConfirmBulkDeleteAssign(false)}
+        onConfirm={() => {
+          bulkDeleteSchoolYearSections(assignSelection.getSelectedArray());
+          assignSelection.clearSelection();
+          setConfirmBulkDeleteAssign(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkUnenroll}
+        title="Remove Enrolled Students"
+        message={`Remove ${rosterSelection.selectedCount} selected student(s) from this section roster?`}
+        confirmLabel={`Remove (${rosterSelection.selectedCount})`}
+        onCancel={() => setConfirmBulkUnenroll(false)}
+        onConfirm={() => {
+          bulkUnenrollStudents(rosterSelection.getSelectedArray());
+          rosterSelection.clearSelection();
+          setConfirmBulkUnenroll(false);
         }}
       />
     </div>

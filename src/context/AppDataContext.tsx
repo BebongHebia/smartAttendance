@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { buildSeedDatabase } from '../data/seedData';
 import {
   AdminUser,
@@ -19,19 +19,59 @@ import {
   Teacher,
   ToastMessage,
 } from '../types/schema';
-import { addDaysISO, getNextId, getTodayISO, simpleHash } from '../utils/formatters';
+import { addDaysISO, getNextId, getTodayISO } from '../utils/formatters';
 
-const STORAGE_KEY = 'smart_attendance_db_v2';
-const AUTH_KEY = 'smart_attendance_admin_session_v2';
+export type DatabaseDriver = 'json' | 'mysql';
+
+export interface MysqlSettingsInput {
+  host: string;
+  port: number;
+  user: string;
+  password?: string;
+  database: string;
+}
+
+export interface DatabaseStatusInfo {
+  activeDriver: DatabaseDriver;
+  json: {
+    filePath: string;
+    exists: boolean;
+  };
+  mysql: {
+    host: string;
+    port: number;
+    user: string;
+    database: string;
+    hasPassword: boolean;
+    connected: boolean;
+    message: string;
+    version?: string;
+  };
+}
 
 interface MutationResult {
   ok: boolean;
   error?: string;
 }
 
+interface BulkDeleteResult {
+  deleted: number;
+  skipped: number;
+}
+
+interface AuthStatusState {
+  loading: boolean;
+  needsSetup: boolean;
+  defaultAdminUsername: string;
+  defaultAdminName: string;
+  activeDriver: DatabaseDriver;
+  databaseName: string;
+}
+
 interface AppDataContextValue {
   db: SmartAttendanceDatabase;
   currentUser: AdminUser | null;
+  authStatus: AuthStatusState;
   activePage: PageId;
   selectedClassForAttendance: string | null;
   toasts: ToastMessage[];
@@ -40,71 +80,89 @@ interface AppDataContextValue {
   clearSelectedClassForAttendance: () => void;
   dismissToast: (id: string) => void;
   notify: (type: ToastMessage['type'], title: string, description?: string) => void;
-  resetDemoData: () => void;
+  resetDemoData: () => Promise<void>;
+
+  // Dual Database Controls
+  refreshDbStatus: () => Promise<DatabaseStatusInfo | null>;
+  testMysqlConnection: (cfg: MysqlSettingsInput) => Promise<{ ok: boolean; message: string; version?: string }>;
+  switchDatabaseDriver: (driver: DatabaseDriver, syncCurrent: boolean, mysql?: MysqlSettingsInput) => Promise<MutationResult>;
+  syncDatabases: (direction: 'json-to-mysql' | 'mysql-to-json', mysql?: MysqlSettingsInput) => Promise<{ ok: boolean; message?: string; error?: string }>;
 
   // Auth / Admin users
-  login: (username: string, password: string) => MutationResult;
-  logout: () => void;
-  addUser: (data: Omit<AdminUser, 'id' | 'passwordHash'> & { password: string }) => MutationResult;
-  updateUser: (id: number, data: Partial<Omit<AdminUser, 'id' | 'passwordHash'>> & { password?: string }) => MutationResult;
-  deleteUser: (id: number) => MutationResult;
+  setupDefaultAdmin: (data: { username: string; completeName: string; password: string }) => Promise<MutationResult>;
+  login: (username: string, password: string) => Promise<MutationResult>;
+  logout: () => Promise<void>;
+  addUser: (data: Omit<AdminUser, 'id' | 'passwordHash'> & { password: string }) => Promise<MutationResult>;
+  updateUser: (id: number, data: Partial<Omit<AdminUser, 'id' | 'passwordHash'>> & { password?: string }) => Promise<MutationResult>;
+  deleteUser: (id: number) => Promise<MutationResult>;
 
   // Schools
   addSchool: (data: Omit<School, 'id'>) => MutationResult;
   updateSchool: (id: number, data: Omit<School, 'id'>) => MutationResult;
   deleteSchool: (id: number) => MutationResult;
+  bulkDeleteSchools: (ids: number[]) => BulkDeleteResult;
 
   // School Years
   addSchoolYear: (data: Omit<SchoolYear, 'id'>) => MutationResult;
   updateSchoolYear: (id: number, data: Omit<SchoolYear, 'id'>) => MutationResult;
   deleteSchoolYear: (id: number) => MutationResult;
+  bulkDeleteSchoolYears: (ids: number[]) => BulkDeleteResult;
   setActiveSchoolYear: (id: number) => MutationResult;
 
   // Sections
   addSection: (data: Omit<Section, 'id'>) => MutationResult;
   updateSection: (id: number, data: Omit<Section, 'id'>) => MutationResult;
   deleteSection: (id: number) => MutationResult;
+  bulkDeleteSections: (ids: number[]) => BulkDeleteResult;
 
   // School Year Sections
   addSchoolYearSection: (data: Omit<SchoolYearSection, 'id'>, detailsCode: string) => MutationResult;
   updateSchoolYearSection: (id: number, data: Omit<SchoolYearSection, 'id'>) => MutationResult;
   deleteSchoolYearSection: (id: number) => MutationResult;
+  bulkDeleteSchoolYearSections: (ids: number[]) => BulkDeleteResult;
 
-  // Enrollment Roster (school_year_section_details)
+  // Enrollment Roster
   enrollStudentInSection: (sySectionId: number, sySectionDetailsCode: string, studentCode: string) => MutationResult;
   unenrollStudentFromSection: (detailId: number) => MutationResult;
+  bulkUnenrollStudents: (detailIds: number[]) => BulkDeleteResult;
   getDetailsCodeForSySection: (sySectionId: number) => string;
 
   // Subjects
   addSubject: (data: Omit<Subject, 'id'>) => MutationResult;
   updateSubject: (id: number, data: Omit<Subject, 'id'>) => MutationResult;
   deleteSubject: (id: number) => MutationResult;
+  bulkDeleteSubjects: (ids: number[]) => BulkDeleteResult;
 
   // Teachers
   addTeacher: (data: Omit<Teacher, 'id'>) => MutationResult;
   updateTeacher: (id: number, data: Omit<Teacher, 'id'>) => MutationResult;
   deleteTeacher: (id: number) => MutationResult;
+  bulkDeleteTeachers: (ids: number[]) => BulkDeleteResult;
 
   // Subject Teaches
   addSubjectTeach: (data: Omit<SubjectTeach, 'id'>) => MutationResult;
   updateSubjectTeach: (id: number, data: Omit<SubjectTeach, 'id'>) => MutationResult;
   deleteSubjectTeach: (id: number) => MutationResult;
+  bulkDeleteSubjectTeaches: (ids: number[]) => BulkDeleteResult;
 
   // Subscriptions
   addSubscription: (data: Omit<Subscription, 'id'>) => MutationResult;
   updateSubscription: (id: number, data: Omit<Subscription, 'id'>) => MutationResult;
   deleteSubscription: (id: number) => MutationResult;
+  bulkDeleteSubscriptions: (ids: number[]) => BulkDeleteResult;
   renewSubscription: (id: number, days: number) => MutationResult;
 
   // Students
   addStudent: (data: Omit<Student, 'id'>) => MutationResult;
   updateStudent: (id: number, data: Omit<Student, 'id'>) => MutationResult;
   deleteStudent: (id: number) => MutationResult;
+  bulkDeleteStudents: (ids: number[]) => BulkDeleteResult;
 
   // Classes
   addClass: (data: Omit<ClassRecord, 'id'>) => MutationResult;
   updateClass: (id: number, data: Omit<ClassRecord, 'id'>) => MutationResult;
   deleteClass: (id: number) => MutationResult;
+  bulkDeleteClasses: (ids: number[]) => BulkDeleteResult;
 
   // Attendance
   createOrOpenAttendanceSession: (
@@ -114,6 +172,7 @@ interface AppDataContextValue {
   ) => { ok: boolean; session?: AttendanceSession; error?: string };
   updateAttendanceSessionStatus: (sessionId: number, status: AttendanceSessionStatus) => MutationResult;
   deleteAttendanceSession: (sessionId: number) => MutationResult;
+  bulkDeleteAttendanceSessions: (ids: number[]) => BulkDeleteResult;
   saveAttendanceDetailsBatch: (
     attendanceCode: string,
     details: Omit<AttendanceDetail, 'id' | 'attendanceDetailCode' | 'attendanceCode'>[],
@@ -123,70 +182,35 @@ interface AppDataContextValue {
 
 const AppDataContext = createContext<AppDataContextValue | null>(null);
 
-function loadInitialDb(): SmartAttendanceDatabase {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as SmartAttendanceDatabase;
-      if (
-        parsed &&
-        Array.isArray(parsed.schools) &&
-        Array.isArray(parsed.students) &&
-        Array.isArray(parsed.teachers) &&
-        Array.isArray(parsed.subject_teaches) &&
-        Array.isArray(parsed.subscriptions)
-      ) {
-        return parsed;
-      }
-    }
-  } catch {
-    // Fallback to seed data if storage is unavailable or corrupted
-  }
-  return buildSeedDatabase();
-}
-
-function loadInitialUser(database: SmartAttendanceDatabase): AdminUser | null {
-  try {
-    const savedId = localStorage.getItem(AUTH_KEY);
-    if (!savedId || savedId === 'LOGGED_OUT') return null;
-    const matched = database.users.find((u) => String(u.id) === savedId);
-    if (matched) return matched;
-  } catch {
-    // ignore storage errors
-  }
-  return null;
+function emptyDatabase(): SmartAttendanceDatabase {
+  const seed = buildSeedDatabase();
+  return {
+    ...seed,
+    users: [],
+  };
 }
 
 export function AppDataProvider({ children }: { children: React.ReactNode }) {
-  const [initialState] = useState(() => {
-    const loadedDb = loadInitialDb();
-    return { loadedDb, loadedUser: loadInitialUser(loadedDb) };
+  const [db, setDb] = useState<SmartAttendanceDatabase>(() => emptyDatabase());
+  const dbRef = useRef<SmartAttendanceDatabase>(db);
+  // Bearer session token stays strictly in JS/React memory (never localStorage)
+  const tokenRef = useRef<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<AdminUser | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatusState>({
+    loading: true,
+    needsSetup: false,
+    defaultAdminUsername: 'admin',
+    defaultAdminName: 'System Administrator',
+    activeDriver: 'json',
+    databaseName: 'smart_attendance.json',
   });
-  const [db, setDb] = useState<SmartAttendanceDatabase>(initialState.loadedDb);
-  const [currentUser, setCurrentUser] = useState<AdminUser | null>(initialState.loadedUser);
   const [activePage, setActivePage] = useState<PageId>('dashboard');
   const [selectedClassForAttendance, setSelectedClassForAttendance] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-    } catch {
-      // ignore quota errors
-    }
+    dbRef.current = db;
   }, [db]);
-
-  useEffect(() => {
-    try {
-      if (currentUser) {
-        localStorage.setItem(AUTH_KEY, String(currentUser.id));
-      } else {
-        localStorage.setItem(AUTH_KEY, 'LOGGED_OUT');
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, [currentUser]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -198,10 +222,88 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       setToasts((prev) => [...prev.slice(-3), { id, type, title, description }]);
       window.setTimeout(() => {
         dismissToast(id);
-      }, 3600);
+      }, 3800);
     },
     [dismissToast]
   );
+
+  const authHeaders = useCallback((): Record<string, string> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (tokenRef.current) {
+      headers.Authorization = `Bearer ${tokenRef.current}`;
+    }
+    return headers;
+  }, []);
+
+  const persistSnapshot = useCallback(
+    async (snapshot: SmartAttendanceDatabase) => {
+      if (!tokenRef.current) return;
+      try {
+        const res = await fetch('/api/db', {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify({ data: snapshot }),
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          notify('error', 'Failed to save changes', body?.error ?? 'Database write error.');
+        }
+      } catch {
+        notify('error', 'Server unreachable', 'Could not persist changes to the database.');
+      }
+    },
+    [authHeaders, notify]
+  );
+
+  const commitDb = useCallback(
+    (updater: (prev: SmartAttendanceDatabase) => SmartAttendanceDatabase) => {
+      const next = updater(dbRef.current);
+      dbRef.current = next;
+      setDb(next);
+      void persistSnapshot(next);
+    },
+    [persistSnapshot]
+  );
+
+  const fetchDatabaseFromServer = useCallback(async () => {
+    const res = await fetch('/api/db', { headers: authHeaders() });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body?.ok) {
+      throw new Error(body?.error ?? 'Unable to load database.');
+    }
+    const loaded = body.data as SmartAttendanceDatabase;
+    dbRef.current = loaded;
+    setDb(loaded);
+    setAuthStatus((prev) => ({
+      ...prev,
+      activeDriver: body.driver === 'mysql' ? 'mysql' : 'json',
+    }));
+  }, [authHeaders]);
+
+  const fetchAuthStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/status');
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body?.ok) {
+        setAuthStatus({
+          loading: false,
+          needsSetup: Boolean(body.needsSetup),
+          defaultAdminUsername: String(body.defaultAdminUsername || 'admin'),
+          defaultAdminName: String(body.defaultAdminName || 'System Administrator'),
+          activeDriver: body.activeDriver === 'mysql' ? 'mysql' : 'json',
+          databaseName: String(body.databaseName || 'smart_attendance.json'),
+        });
+        return;
+      }
+    } catch {
+      // keep safe defaults
+    }
+    setAuthStatus((prev) => ({ ...prev, loading: false }));
+  }, []);
+
+  useEffect(() => {
+    void fetchAuthStatus();
+  }, [fetchAuthStatus]);
 
   const openAttendanceForClass = useCallback((classCode: string) => {
     setSelectedClassForAttendance(classCode);
@@ -212,128 +314,292 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     setSelectedClassForAttendance(null);
   }, []);
 
-  const resetDemoData = useCallback(() => {
-    const fresh = buildSeedDatabase();
-    setDb(fresh);
-    setCurrentUser(fresh.users[0] ?? null);
-    setActivePage('dashboard');
-    notify('info', 'Sample records restored', 'All tables have been reset to the initial school dataset.');
-  }, [notify]);
-
-  // Auth / Admin Users
-  const login = useCallback(
-    (username: string, password: string): MutationResult => {
-      const user = db.users.find(
-        (u) => u.username.toLowerCase() === username.trim().toLowerCase()
-      );
-      if (!user || user.passwordHash !== simpleHash(password)) {
-        return { ok: false, error: 'Invalid username or password.' };
+  const resetDemoData = useCallback(async () => {
+    try {
+      const res = await fetch('/api/db/reset', {
+        method: 'POST',
+        headers: authHeaders(),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body?.ok) {
+        notify('error', 'Reset failed', body?.error ?? 'Unable to reset sample data.');
+        return;
       }
-      setCurrentUser(user);
+      dbRef.current = body.data;
+      setDb(body.data);
       setActivePage('dashboard');
-      notify('success', `Welcome back, ${user.completeName}`);
-      return { ok: true };
+      notify('info', 'Sample records restored', 'All tables have been reset to the initial school dataset.');
+    } catch {
+      notify('error', 'Reset failed', 'Server could not be reached.');
+    }
+  }, [authHeaders, notify]);
+
+  // Dual Database Controls
+  const refreshDbStatus = useCallback(async (): Promise<DatabaseStatusInfo | null> => {
+    try {
+      const res = await fetch('/api/db/status', { headers: authHeaders() });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body?.ok) return null;
+      return {
+        activeDriver: body.activeDriver === 'mysql' ? 'mysql' : 'json',
+        json: body.json,
+        mysql: body.mysql,
+      };
+    } catch {
+      return null;
+    }
+  }, [authHeaders]);
+
+  const testMysqlConnection = useCallback(
+    async (cfg: MysqlSettingsInput) => {
+      try {
+        const res = await fetch('/api/db/test-mysql', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(cfg),
+        });
+        const body = await res.json().catch(() => ({}));
+        return {
+          ok: Boolean(body?.ok),
+          message: String(body?.message ?? (body?.ok ? 'Connection successful.' : 'Connection failed.')),
+          version: body?.version,
+        };
+      } catch {
+        return { ok: false, message: 'Server unreachable while testing MySQL connection.' };
+      }
     },
-    [db.users, notify]
+    [authHeaders]
   );
 
-  const logout = useCallback(() => {
+  const switchDatabaseDriver = useCallback(
+    async (
+      driver: DatabaseDriver,
+      syncCurrent: boolean,
+      mysql?: MysqlSettingsInput
+    ): Promise<MutationResult> => {
+      try {
+        const res = await fetch('/api/db/switch', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ driver, syncCurrent, mysql }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body?.ok) {
+          return { ok: false, error: body?.error ?? 'Could not switch database driver.' };
+        }
+        const nextDriver: DatabaseDriver = body.activeDriver === 'mysql' ? 'mysql' : 'json';
+        if (body.data) {
+          dbRef.current = body.data;
+          setDb(body.data);
+        }
+        setAuthStatus((prev) => ({
+          ...prev,
+          activeDriver: nextDriver,
+          databaseName:
+            nextDriver === 'mysql'
+              ? mysql?.database || prev.databaseName
+              : 'smart_attendance.json',
+        }));
+        notify(
+          'success',
+          `Switched to ${nextDriver === 'mysql' ? 'MySQL' : 'JSON datafile'}`,
+          syncCurrent ? 'Current records were copied to the target database.' : undefined
+        );
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Server unreachable while switching database.' };
+      }
+    },
+    [authHeaders, notify]
+  );
+
+  const syncDatabases = useCallback(
+    async (direction: 'json-to-mysql' | 'mysql-to-json', mysql?: MysqlSettingsInput) => {
+      try {
+        const res = await fetch('/api/db/sync', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ direction, mysql }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body?.ok) {
+          return { ok: false, error: body?.error ?? 'Could not sync databases.' };
+        }
+        if (direction === 'mysql-to-json' && authStatus.activeDriver === 'json') {
+          await fetchDatabaseFromServer();
+        }
+        notify('success', 'Databases synchronized', body?.message);
+        return { ok: true, message: body?.message };
+      } catch {
+        return { ok: false, error: 'Server unreachable while syncing databases.' };
+      }
+    },
+    [authHeaders, authStatus.activeDriver, fetchDatabaseFromServer, notify]
+  );
+
+  // Auth / Admin Users
+  const setupDefaultAdmin = useCallback(
+    async (data: { username: string; completeName: string; password: string }): Promise<MutationResult> => {
+      try {
+        const res = await fetch('/api/auth/setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body?.ok) {
+          return { ok: false, error: body?.error ?? 'Could not set up default admin user.' };
+        }
+        tokenRef.current = body.token;
+        setCurrentUser(body.user);
+        setAuthStatus((prev) => ({ ...prev, needsSetup: false }));
+        await fetchDatabaseFromServer();
+        setActivePage('dashboard');
+        notify('success', 'Default admin account created', `Signed in as ${body.user.completeName}`);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Server unreachable. Make sure the app server is running.' };
+      }
+    },
+    [fetchDatabaseFromServer, notify]
+  );
+
+  const login = useCallback(
+    async (username: string, password: string): Promise<MutationResult> => {
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body?.ok) {
+          return { ok: false, error: body?.error ?? 'Invalid username or password.' };
+        }
+        tokenRef.current = body.token;
+        setCurrentUser(body.user);
+        await fetchDatabaseFromServer();
+        setActivePage('dashboard');
+        notify('success', `Welcome back, ${body.user.completeName}`);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Server unreachable. Please try again.' };
+      }
+    },
+    [fetchDatabaseFromServer, notify]
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', headers: authHeaders() });
+    } catch {
+      // ignore logout network errors
+    }
+    tokenRef.current = null;
     setCurrentUser(null);
-  }, []);
+    await fetchAuthStatus();
+  }, [authHeaders, fetchAuthStatus]);
 
   const addUser = useCallback(
-    (data: Omit<AdminUser, 'id' | 'passwordHash'> & { password: string }): MutationResult => {
-      const exists = db.users.some(
-        (u) =>
-          u.username.toLowerCase() === data.username.trim().toLowerCase() ||
-          u.userCode.toLowerCase() === data.userCode.trim().toLowerCase()
-      );
-      if (exists) return { ok: false, error: 'Username or User Code already exists.' };
-      const newUser: AdminUser = {
-        id: getNextId(db.users),
-        userCode: data.userCode.trim(),
-        completeName: data.completeName.trim(),
-        username: data.username.trim(),
-        passwordHash: simpleHash(data.password),
-        role: data.role,
-      };
-      setDb((prev) => ({ ...prev, users: [...prev.users, newUser] }));
-      notify('success', 'Admin account created', `${newUser.completeName} can now sign in.`);
-      return { ok: true };
+    async (data: Omit<AdminUser, 'id' | 'passwordHash'> & { password: string }): Promise<MutationResult> => {
+      try {
+        const res = await fetch('/api/db/users', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body?.ok) {
+          return { ok: false, error: body?.error ?? 'Could not create admin user.' };
+        }
+        setDb((prev) => ({ ...prev, users: [...prev.users, body.user] }));
+        notify('success', 'Admin account created', `${body.user.completeName} can now sign in.`);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Server unreachable.' };
+      }
     },
-    [db.users, notify]
+    [authHeaders, notify]
   );
 
   const updateUser = useCallback(
-    (
+    async (
       id: number,
       data: Partial<Omit<AdminUser, 'id' | 'passwordHash'>> & { password?: string }
-    ): MutationResult => {
-      setDb((prev) => ({
-        ...prev,
-        users: prev.users.map((u) => {
-          if (u.id !== id) return u;
-          const updated: AdminUser = {
-            ...u,
-            userCode: data.userCode !== undefined ? data.userCode.trim() : u.userCode,
-            completeName: data.completeName !== undefined ? data.completeName.trim() : u.completeName,
-            username: data.username !== undefined ? data.username.trim() : u.username,
-            role: data.role ?? u.role,
-            passwordHash: data.password ? simpleHash(data.password) : u.passwordHash,
-          };
-          if (currentUser?.id === id) setCurrentUser(updated);
-          return updated;
-        }),
-      }));
-      notify('success', 'Admin account updated');
-      return { ok: true };
+    ): Promise<MutationResult> => {
+      try {
+        const res = await fetch(`/api/db/users/${id}`, {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify(data),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body?.ok) {
+          return { ok: false, error: body?.error ?? 'Could not update admin user.' };
+        }
+        setDb((prev) => ({
+          ...prev,
+          users: prev.users.map((u) => (u.id === id ? body.user : u)),
+        }));
+        if (currentUser?.id === id) setCurrentUser(body.user);
+        notify('success', 'Admin account updated');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Server unreachable.' };
+      }
     },
-    [currentUser?.id, notify]
+    [authHeaders, currentUser?.id, notify]
   );
 
   const deleteUser = useCallback(
-    (id: number): MutationResult => {
-      if (db.users.length <= 1) {
-        return { ok: false, error: 'At least one admin account must remain active.' };
+    async (id: number): Promise<MutationResult> => {
+      try {
+        const res = await fetch(`/api/db/users/${id}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body?.ok) {
+          return { ok: false, error: body?.error ?? 'Could not delete admin user.' };
+        }
+        setDb((prev) => ({ ...prev, users: prev.users.filter((u) => u.id !== id) }));
+        notify('success', 'Admin account removed');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Server unreachable.' };
       }
-      if (currentUser?.id === id) {
-        return { ok: false, error: 'You cannot delete the account currently signed in.' };
-      }
-      setDb((prev) => ({ ...prev, users: prev.users.filter((u) => u.id !== id) }));
-      notify('success', 'Admin account removed');
-      return { ok: true };
     },
-    [currentUser?.id, db.users.length, notify]
+    [authHeaders, notify]
   );
 
-  // Schools CRUD
+  // Schools CRUD + Bulk Delete
   const addSchool = useCallback(
     (data: Omit<School, 'id'>): MutationResult => {
       const code = data.schoolCode.trim();
-      if (db.schools.some((s) => s.schoolCode.toLowerCase() === code.toLowerCase())) {
+      if (dbRef.current.schools.some((s) => s.schoolCode.toLowerCase() === code.toLowerCase())) {
         return { ok: false, error: `School code "${code}" already exists.` };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         schools: [...prev.schools, { ...data, schoolCode: code, id: getNextId(prev.schools) }],
       }));
       notify('success', 'School added', data.schoolName);
       return { ok: true };
     },
-    [db.schools, notify]
+    [commitDb, notify]
   );
 
   const updateSchool = useCallback(
     (id: number, data: Omit<School, 'id'>): MutationResult => {
       const code = data.schoolCode.trim();
-      const conflict = db.schools.some(
+      const conflict = dbRef.current.schools.some(
         (s) => s.id !== id && s.schoolCode.toLowerCase() === code.toLowerCase()
       );
       if (conflict) return { ok: false, error: `School code "${code}" already exists.` };
-      const existing = db.schools.find((s) => s.id === id);
+      const existing = dbRef.current.schools.find((s) => s.id === id);
       if (!existing) return { ok: false, error: 'School record not found.' };
 
-      setDb((prev) => {
+      commitDb((prev) => {
         const oldCode = existing.schoolCode;
         const renamed = oldCode !== code;
         return {
@@ -362,60 +628,99 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'School updated', data.schoolName);
       return { ok: true };
     },
-    [db.schools, notify]
+    [commitDb, notify]
   );
 
   const deleteSchool = useCallback(
     (id: number): MutationResult => {
-      const school = db.schools.find((s) => s.id === id);
+      const cur = dbRef.current;
+      const school = cur.schools.find((s) => s.id === id);
       if (!school) return { ok: false, error: 'School not found.' };
       const linked =
-        db.school_years.filter((x) => x.schoolCode === school.schoolCode).length +
-        db.sections.filter((x) => x.schoolCode === school.schoolCode).length +
-        db.subjects.filter((x) => x.schoolCode === school.schoolCode).length +
-        db.teachers.filter((x) => x.schoolCode === school.schoolCode).length +
-        db.students.filter((x) => x.schoolCode === school.schoolCode).length;
+        cur.school_years.filter((x) => x.schoolCode === school.schoolCode).length +
+        cur.sections.filter((x) => x.schoolCode === school.schoolCode).length +
+        cur.subjects.filter((x) => x.schoolCode === school.schoolCode).length +
+        cur.teachers.filter((x) => x.schoolCode === school.schoolCode).length +
+        cur.students.filter((x) => x.schoolCode === school.schoolCode).length;
       if (linked > 0) {
         return {
           ok: false,
           error: `Cannot delete "${school.schoolName}" because ${linked} linked record(s) reference it.`,
         };
       }
-      setDb((prev) => ({ ...prev, schools: prev.schools.filter((s) => s.id !== id) }));
+      commitDb((prev) => ({ ...prev, schools: prev.schools.filter((s) => s.id !== id) }));
       notify('success', 'School deleted', school.schoolName);
       return { ok: true };
     },
-    [db.schools, db.school_years, db.sections, db.subjects, db.teachers, db.students, notify]
+    [commitDb, notify]
   );
 
-  // School Years CRUD
+  const bulkDeleteSchools = useCallback(
+    (ids: number[]): BulkDeleteResult => {
+      const idSet = new Set(ids);
+      const cur = dbRef.current;
+      const removableIds = new Set<number>();
+      let skipped = 0;
+      cur.schools.forEach((s) => {
+        if (!idSet.has(s.id)) return;
+        const linked =
+          cur.school_years.some((x) => x.schoolCode === s.schoolCode) ||
+          cur.sections.some((x) => x.schoolCode === s.schoolCode) ||
+          cur.subjects.some((x) => x.schoolCode === s.schoolCode) ||
+          cur.teachers.some((x) => x.schoolCode === s.schoolCode) ||
+          cur.students.some((x) => x.schoolCode === s.schoolCode);
+        if (linked) skipped += 1;
+        else removableIds.add(s.id);
+      });
+      if (removableIds.size > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          schools: prev.schools.filter((s) => !removableIds.has(s.id)),
+        }));
+      }
+      const deleted = removableIds.size;
+      if (deleted > 0) {
+        notify(
+          skipped > 0 ? 'info' : 'success',
+          `Deleted ${deleted} school${deleted === 1 ? '' : 's'}`,
+          skipped > 0 ? `Skipped ${skipped} school(s) with linked records.` : undefined
+        );
+      } else if (skipped > 0) {
+        notify('error', 'No schools deleted', `All ${skipped} selected school(s) have linked records.`);
+      }
+      return { deleted, skipped };
+    },
+    [commitDb, notify]
+  );
+
+  // School Years CRUD + Bulk Delete
   const addSchoolYear = useCallback(
     (data: Omit<SchoolYear, 'id'>): MutationResult => {
       const code = data.syCode.trim();
-      if (db.school_years.some((sy) => sy.syCode.toLowerCase() === code.toLowerCase())) {
+      if (dbRef.current.school_years.some((sy) => sy.syCode.toLowerCase() === code.toLowerCase())) {
         return { ok: false, error: `School Year code "${code}" already exists.` };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         school_years: [...prev.school_years, { ...data, syCode: code, id: getNextId(prev.school_years) }],
       }));
       notify('success', 'School year added', data.schoolYear);
       return { ok: true };
     },
-    [db.school_years, notify]
+    [commitDb, notify]
   );
 
   const updateSchoolYear = useCallback(
     (id: number, data: Omit<SchoolYear, 'id'>): MutationResult => {
       const code = data.syCode.trim();
-      const conflict = db.school_years.some(
+      const conflict = dbRef.current.school_years.some(
         (sy) => sy.id !== id && sy.syCode.toLowerCase() === code.toLowerCase()
       );
       if (conflict) return { ok: false, error: `School Year code "${code}" already exists.` };
-      const existing = db.school_years.find((sy) => sy.id === id);
+      const existing = dbRef.current.school_years.find((sy) => sy.id === id);
       if (!existing) return { ok: false, error: 'School year not found.' };
 
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         school_years: prev.school_years.map((sy) => (sy.id === id ? { ...data, syCode: code, id } : sy)),
         school_year_sections:
@@ -426,14 +731,14 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'School year updated', data.schoolYear);
       return { ok: true };
     },
-    [db.school_years, notify]
+    [commitDb, notify]
   );
 
   const setActiveSchoolYear = useCallback(
     (id: number): MutationResult => {
-      const target = db.school_years.find((sy) => sy.id === id);
+      const target = dbRef.current.school_years.find((sy) => sy.id === id);
       if (!target) return { ok: false, error: 'School year not found.' };
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         school_years: prev.school_years.map((sy) => {
           if (sy.schoolCode !== target.schoolCode) return sy;
@@ -443,55 +748,89 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Active school year updated', `${target.schoolYear} is now active.`);
       return { ok: true };
     },
-    [db.school_years, notify]
+    [commitDb, notify]
   );
 
   const deleteSchoolYear = useCallback(
     (id: number): MutationResult => {
-      const sy = db.school_years.find((x) => x.id === id);
+      const cur = dbRef.current;
+      const sy = cur.school_years.find((x) => x.id === id);
       if (!sy) return { ok: false, error: 'School year not found.' };
-      const linked = db.school_year_sections.filter((sys) => sys.syCode === sy.syCode).length;
+      const linked = cur.school_year_sections.filter((sys) => sys.syCode === sy.syCode).length;
       if (linked > 0) {
         return {
           ok: false,
           error: `Cannot delete "${sy.schoolYear}" because ${linked} section assignment(s) depend on it.`,
         };
       }
-      setDb((prev) => ({ ...prev, school_years: prev.school_years.filter((x) => x.id !== id) }));
+      commitDb((prev) => ({ ...prev, school_years: prev.school_years.filter((x) => x.id !== id) }));
       notify('success', 'School year deleted', sy.schoolYear);
       return { ok: true };
     },
-    [db.school_years, db.school_year_sections, notify]
+    [commitDb, notify]
   );
 
-  // Sections CRUD
+  const bulkDeleteSchoolYears = useCallback(
+    (ids: number[]): BulkDeleteResult => {
+      const idSet = new Set(ids);
+      const cur = dbRef.current;
+      const removableIds = new Set<number>();
+      let skipped = 0;
+      cur.school_years.forEach((sy) => {
+        if (!idSet.has(sy.id)) return;
+        const linked = cur.school_year_sections.some((sys) => sys.syCode === sy.syCode);
+        if (linked) skipped += 1;
+        else removableIds.add(sy.id);
+      });
+      if (removableIds.size > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          school_years: prev.school_years.filter((sy) => !removableIds.has(sy.id)),
+        }));
+      }
+      const deleted = removableIds.size;
+      if (deleted > 0) {
+        notify(
+          skipped > 0 ? 'info' : 'success',
+          `Deleted ${deleted} school year${deleted === 1 ? '' : 's'}`,
+          skipped > 0 ? `Skipped ${skipped} term(s) with assigned sections.` : undefined
+        );
+      } else if (skipped > 0) {
+        notify('error', 'No school years deleted', `All ${skipped} selected term(s) have assigned sections.`);
+      }
+      return { deleted, skipped };
+    },
+    [commitDb, notify]
+  );
+
+  // Sections CRUD + Bulk Delete
   const addSection = useCallback(
     (data: Omit<Section, 'id'>): MutationResult => {
       const code = data.sectionCode.trim();
-      if (db.sections.some((s) => s.sectionCode.toLowerCase() === code.toLowerCase())) {
+      if (dbRef.current.sections.some((s) => s.sectionCode.toLowerCase() === code.toLowerCase())) {
         return { ok: false, error: `Section code "${code}" already exists.` };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         sections: [...prev.sections, { ...data, sectionCode: code, id: getNextId(prev.sections) }],
       }));
       notify('success', 'Section added', data.section);
       return { ok: true };
     },
-    [db.sections, notify]
+    [commitDb, notify]
   );
 
   const updateSection = useCallback(
     (id: number, data: Omit<Section, 'id'>): MutationResult => {
       const code = data.sectionCode.trim();
-      const conflict = db.sections.some(
+      const conflict = dbRef.current.sections.some(
         (s) => s.id !== id && s.sectionCode.toLowerCase() === code.toLowerCase()
       );
       if (conflict) return { ok: false, error: `Section code "${code}" already exists.` };
-      const existing = db.sections.find((s) => s.id === id);
+      const existing = dbRef.current.sections.find((s) => s.id === id);
       if (!existing) return { ok: false, error: 'Section not found.' };
 
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         sections: prev.sections.map((s) => (s.id === id ? { ...data, sectionCode: code, id } : s)),
         school_year_sections:
@@ -504,71 +843,103 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Section updated', data.section);
       return { ok: true };
     },
-    [db.sections, notify]
+    [commitDb, notify]
   );
 
   const deleteSection = useCallback(
     (id: number): MutationResult => {
-      const sec = db.sections.find((s) => s.id === id);
+      const cur = dbRef.current;
+      const sec = cur.sections.find((s) => s.id === id);
       if (!sec) return { ok: false, error: 'Section not found.' };
-      const linked = db.school_year_sections.filter((sys) => sys.sectionCode === sec.sectionCode).length;
+      const linked = cur.school_year_sections.filter((sys) => sys.sectionCode === sec.sectionCode).length;
       if (linked > 0) {
         return {
           ok: false,
           error: `Cannot delete "${sec.section}" because it is assigned to ${linked} school year offering(s).`,
         };
       }
-      setDb((prev) => ({ ...prev, sections: prev.sections.filter((s) => s.id !== id) }));
+      commitDb((prev) => ({ ...prev, sections: prev.sections.filter((s) => s.id !== id) }));
       notify('success', 'Section deleted', sec.section);
       return { ok: true };
     },
-    [db.sections, db.school_year_sections, notify]
+    [commitDb, notify]
   );
 
-  // School Year Section Offerings
+  const bulkDeleteSections = useCallback(
+    (ids: number[]): BulkDeleteResult => {
+      const idSet = new Set(ids);
+      const cur = dbRef.current;
+      const removableIds = new Set<number>();
+      let skipped = 0;
+      cur.sections.forEach((sec) => {
+        if (!idSet.has(sec.id)) return;
+        const linked = cur.school_year_sections.some((sys) => sys.sectionCode === sec.sectionCode);
+        if (linked) skipped += 1;
+        else removableIds.add(sec.id);
+      });
+      if (removableIds.size > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          sections: prev.sections.filter((sec) => !removableIds.has(sec.id)),
+        }));
+      }
+      const deleted = removableIds.size;
+      if (deleted > 0) {
+        notify(
+          skipped > 0 ? 'info' : 'success',
+          `Deleted ${deleted} section${deleted === 1 ? '' : 's'}`,
+          skipped > 0 ? `Skipped ${skipped} section(s) assigned to a school year.` : undefined
+        );
+      } else if (skipped > 0) {
+        notify('error', 'No sections deleted', `All ${skipped} selected section(s) are assigned to a school year.`);
+      }
+      return { deleted, skipped };
+    },
+    [commitDb, notify]
+  );
+
+  // School Year Section Offerings + Bulk Delete
   const getDetailsCodeForSySection = useCallback(
     (sySectionId: number): string => {
-      const found = db.school_year_section_details.find((d) => d.sySectionId === sySectionId);
+      const cur = dbRef.current;
+      const found = cur.school_year_section_details.find((d) => d.sySectionId === sySectionId);
       if (found) return found.sySectionDetailsCode;
-      const sys = db.school_year_sections.find((s) => s.id === sySectionId);
+      const sys = cur.school_year_sections.find((s) => s.id === sySectionId);
       if (!sys) return `SYSD-${sySectionId}`;
       const secSlug = sys.sectionCode.replace(/[^A-Za-z0-9]/g, '').slice(-4).toUpperCase();
       const gradeNum = sys.grade_level.replace(/\D/g, '') || '00';
       return `SYSD-${sys.syCode.replace(/[^0-9]/g, '').slice(-2)}${gradeNum}-${secSlug}`;
     },
-    [db.school_year_section_details, db.school_year_sections]
+    []
   );
 
   const addSchoolYearSection = useCallback(
     (data: Omit<SchoolYearSection, 'id'>, detailsCode: string): MutationResult => {
-      const duplicate = db.school_year_sections.some(
+      const duplicate = dbRef.current.school_year_sections.some(
         (sys) => sys.syCode === data.syCode && sys.sectionCode === data.sectionCode
       );
       if (duplicate) {
         return { ok: false, error: 'This section is already assigned to the selected school year.' };
       }
-      setDb((prev) => {
-        const nextId = getNextId(prev.school_year_sections);
-        return {
-          ...prev,
-          school_year_sections: [...prev.school_year_sections, { ...data, id: nextId }],
-        };
-      });
+      commitDb((prev) => ({
+        ...prev,
+        school_year_sections: [...prev.school_year_sections, { ...data, id: getNextId(prev.school_year_sections) }],
+      }));
       notify('success', 'Section assigned to school year', `${data.grade_level} (${detailsCode || 'ready for enrollment'})`);
       return { ok: true };
     },
-    [db.school_year_sections, notify]
+    [commitDb, notify]
   );
 
   const updateSchoolYearSection = useCallback(
     (id: number, data: Omit<SchoolYearSection, 'id'>): MutationResult => {
-      const duplicate = db.school_year_sections.some(
+      const duplicate = dbRef.current.school_year_sections.some(
         (sys) => sys.id !== id && sys.syCode === data.syCode && sys.sectionCode === data.sectionCode
       );
       if (duplicate) {
         return { ok: false, error: 'This section is already assigned to the selected school year.' };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         school_year_sections: prev.school_year_sections.map((sys) =>
           sys.id === id ? { ...data, id } : sys
@@ -577,21 +948,22 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Assignment updated');
       return { ok: true };
     },
-    [db.school_year_sections, notify]
+    [commitDb, notify]
   );
 
   const deleteSchoolYearSection = useCallback(
     (id: number): MutationResult => {
-      const details = db.school_year_section_details.filter((d) => d.sySectionId === id);
+      const cur = dbRef.current;
+      const details = cur.school_year_section_details.filter((d) => d.sySectionId === id);
       const codes = new Set(details.map((d) => d.sySectionDetailsCode));
-      const linkedClasses = db.classes.filter((c) => codes.has(c.sySectionDetailsCode)).length;
+      const linkedClasses = cur.classes.filter((c) => codes.has(c.sySectionDetailsCode)).length;
       if (linkedClasses > 0) {
         return {
           ok: false,
           error: `Cannot remove assignment because ${linkedClasses} class(es) reference its roster code.`,
         };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         school_year_sections: prev.school_year_sections.filter((sys) => sys.id !== id),
         school_year_section_details: prev.school_year_section_details.filter((d) => d.sySectionId !== id),
@@ -599,19 +971,55 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Section assignment removed');
       return { ok: true };
     },
-    [db.classes, db.school_year_section_details, notify]
+    [commitDb, notify]
   );
 
-  // Enrollment Roster
+  const bulkDeleteSchoolYearSections = useCallback(
+    (ids: number[]): BulkDeleteResult => {
+      const idSet = new Set(ids);
+      const cur = dbRef.current;
+      const removableIds = new Set<number>();
+      let skipped = 0;
+      cur.school_year_sections.forEach((sys) => {
+        if (!idSet.has(sys.id)) return;
+        const details = cur.school_year_section_details.filter((d) => d.sySectionId === sys.id);
+        const codes = new Set(details.map((d) => d.sySectionDetailsCode));
+        const hasClasses = cur.classes.some((c) => codes.has(c.sySectionDetailsCode));
+        if (hasClasses) skipped += 1;
+        else removableIds.add(sys.id);
+      });
+      if (removableIds.size > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          school_year_sections: prev.school_year_sections.filter((sys) => !removableIds.has(sys.id)),
+          school_year_section_details: prev.school_year_section_details.filter((d) => !removableIds.has(d.sySectionId)),
+        }));
+      }
+      const deleted = removableIds.size;
+      if (deleted > 0) {
+        notify(
+          skipped > 0 ? 'info' : 'success',
+          `Removed ${deleted} assignment${deleted === 1 ? '' : 's'}`,
+          skipped > 0 ? `Skipped ${skipped} assignment(s) referenced by classes.` : undefined
+        );
+      } else if (skipped > 0) {
+        notify('error', 'No assignments removed', `All ${skipped} selected assignment(s) are referenced by classes.`);
+      }
+      return { deleted, skipped };
+    },
+    [commitDb, notify]
+  );
+
+  // Enrollment Roster + Bulk Unenroll
   const enrollStudentInSection = useCallback(
     (sySectionId: number, sySectionDetailsCode: string, studentCode: string): MutationResult => {
-      const exists = db.school_year_section_details.some(
+      const exists = dbRef.current.school_year_section_details.some(
         (d) => d.sySectionId === sySectionId && d.studentCode === studentCode
       );
       if (exists) {
         return { ok: false, error: 'Student is already enrolled in this section.' };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         school_year_section_details: [
           ...prev.school_year_section_details,
@@ -626,49 +1034,65 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Student enrolled', `${studentCode} added to ${sySectionDetailsCode}.`);
       return { ok: true };
     },
-    [db.school_year_section_details, notify]
+    [commitDb, notify]
   );
 
   const unenrollStudentFromSection = useCallback(
     (detailId: number): MutationResult => {
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         school_year_section_details: prev.school_year_section_details.filter((d) => d.id !== detailId),
       }));
       notify('success', 'Student removed from roster');
       return { ok: true };
     },
-    [notify]
+    [commitDb, notify]
   );
 
-  // Subjects CRUD
+  const bulkUnenrollStudents = useCallback(
+    (detailIds: number[]): BulkDeleteResult => {
+      const idSet = new Set(detailIds);
+      const count = dbRef.current.school_year_section_details.filter((d) => idSet.has(d.id)).length;
+      if (count > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          school_year_section_details: prev.school_year_section_details.filter((d) => !idSet.has(d.id)),
+        }));
+        notify('success', `Removed ${count} student${count === 1 ? '' : 's'} from roster`);
+      }
+      return { deleted: count, skipped: 0 };
+    },
+    [commitDb, notify]
+  );
+
+  // Subjects CRUD + Bulk Delete
   const addSubject = useCallback(
     (data: Omit<Subject, 'id'>): MutationResult => {
       const code = data.subjectCode.trim();
-      if (db.subjects.some((s) => s.subjectCode.toLowerCase() === code.toLowerCase())) {
+      if (dbRef.current.subjects.some((s) => s.subjectCode.toLowerCase() === code.toLowerCase())) {
         return { ok: false, error: `Subject code "${code}" already exists.` };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         subjects: [...prev.subjects, { ...data, subjectCode: code, id: getNextId(prev.subjects) }],
       }));
       notify('success', 'Subject added', data.subjectName);
       return { ok: true };
     },
-    [db.subjects, notify]
+    [commitDb, notify]
   );
 
   const updateSubject = useCallback(
     (id: number, data: Omit<Subject, 'id'>): MutationResult => {
       const code = data.subjectCode.trim();
-      const conflict = db.subjects.some(
+      const conflict = dbRef.current.subjects.some(
         (s) => s.id !== id && s.subjectCode.toLowerCase() === code.toLowerCase()
       );
       if (conflict) return { ok: false, error: `Subject code "${code}" already exists.` };
-      const existing = db.subjects.find((s) => s.id === id);
+      const existing = dbRef.current.subjects.find((s) => s.id === id);
       if (!existing) return { ok: false, error: 'Subject not found.' };
 
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         subjects: prev.subjects.map((s) => (s.id === id ? { ...data, subjectCode: code, id } : s)),
         subject_teaches:
@@ -683,56 +1107,93 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Subject updated', data.subjectName);
       return { ok: true };
     },
-    [db.subjects, notify]
+    [commitDb, notify]
   );
 
   const deleteSubject = useCallback(
     (id: number): MutationResult => {
-      const sub = db.subjects.find((s) => s.id === id);
+      const cur = dbRef.current;
+      const sub = cur.subjects.find((s) => s.id === id);
       if (!sub) return { ok: false, error: 'Subject not found.' };
-      const linkedClasses = db.classes.filter((c) => c.subjectCode === sub.subjectCode).length;
-      const linkedTeaches = db.subject_teaches.filter((st) => st.subjectCode === sub.subjectCode).length;
-      if (linkedClasses > 0 || linkedTeaches > 0) {
+      const linked =
+        cur.classes.filter((c) => c.subjectCode === sub.subjectCode).length +
+        cur.subject_teaches.filter((st) => st.subjectCode === sub.subjectCode).length;
+      if (linked > 0) {
         return {
           ok: false,
-          error: `Cannot delete "${sub.subjectName}" because ${linkedClasses + linkedTeaches} linked record(s) use this subject.`,
+          error: `Cannot delete "${sub.subjectName}" because ${linked} linked record(s) use this subject.`,
         };
       }
-      setDb((prev) => ({ ...prev, subjects: prev.subjects.filter((s) => s.id !== id) }));
+      commitDb((prev) => ({ ...prev, subjects: prev.subjects.filter((s) => s.id !== id) }));
       notify('success', 'Subject deleted', sub.subjectName);
       return { ok: true };
     },
-    [db.classes, db.subject_teaches, db.subjects, notify]
+    [commitDb, notify]
   );
 
-  // Teachers CRUD
+  const bulkDeleteSubjects = useCallback(
+    (ids: number[]): BulkDeleteResult => {
+      const idSet = new Set(ids);
+      const cur = dbRef.current;
+      const removableIds = new Set<number>();
+      let skipped = 0;
+      cur.subjects.forEach((sub) => {
+        if (!idSet.has(sub.id)) return;
+        const linked =
+          cur.classes.some((c) => c.subjectCode === sub.subjectCode) ||
+          cur.subject_teaches.some((st) => st.subjectCode === sub.subjectCode);
+        if (linked) skipped += 1;
+        else removableIds.add(sub.id);
+      });
+      if (removableIds.size > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          subjects: prev.subjects.filter((sub) => !removableIds.has(sub.id)),
+        }));
+      }
+      const deleted = removableIds.size;
+      if (deleted > 0) {
+        notify(
+          skipped > 0 ? 'info' : 'success',
+          `Deleted ${deleted} subject${deleted === 1 ? '' : 's'}`,
+          skipped > 0 ? `Skipped ${skipped} subject(s) in use.` : undefined
+        );
+      } else if (skipped > 0) {
+        notify('error', 'No subjects deleted', `All ${skipped} selected subject(s) are linked to classes or assignments.`);
+      }
+      return { deleted, skipped };
+    },
+    [commitDb, notify]
+  );
+
+  // Teachers CRUD + Bulk Delete
   const addTeacher = useCallback(
     (data: Omit<Teacher, 'id'>): MutationResult => {
       const code = data.teacherCode.trim();
-      if (db.teachers.some((t) => t.teacherCode.toLowerCase() === code.toLowerCase())) {
+      if (dbRef.current.teachers.some((t) => t.teacherCode.toLowerCase() === code.toLowerCase())) {
         return { ok: false, error: `Teacher code "${code}" already exists.` };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         teachers: [...prev.teachers, { ...data, teacherCode: code, id: getNextId(prev.teachers) }],
       }));
       notify('success', 'Teacher added', data.teacherName);
       return { ok: true };
     },
-    [db.teachers, notify]
+    [commitDb, notify]
   );
 
   const updateTeacher = useCallback(
     (id: number, data: Omit<Teacher, 'id'>): MutationResult => {
       const code = data.teacherCode.trim();
-      const conflict = db.teachers.some(
+      const conflict = dbRef.current.teachers.some(
         (t) => t.id !== id && t.teacherCode.toLowerCase() === code.toLowerCase()
       );
       if (conflict) return { ok: false, error: `Teacher code "${code}" already exists.` };
-      const existing = db.teachers.find((t) => t.id === id);
+      const existing = dbRef.current.teachers.find((t) => t.id === id);
       if (!existing) return { ok: false, error: 'Teacher not found.' };
 
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         teachers: prev.teachers.map((t) => (t.id === id ? { ...data, teacherCode: code, id } : t)),
         subject_teaches:
@@ -747,36 +1208,72 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Teacher updated', data.teacherName);
       return { ok: true };
     },
-    [db.teachers, notify]
+    [commitDb, notify]
   );
 
   const deleteTeacher = useCallback(
     (id: number): MutationResult => {
-      const teacher = db.teachers.find((t) => t.id === id);
+      const cur = dbRef.current;
+      const teacher = cur.teachers.find((t) => t.id === id);
       if (!teacher) return { ok: false, error: 'Teacher not found.' };
-      const linkedTeaches = db.subject_teaches.filter((st) => st.teacherCode === teacher.teacherCode).length;
-      const linkedSubs = db.subscriptions.filter((sub) => sub.teacherCode === teacher.teacherCode).length;
+      const linkedTeaches = cur.subject_teaches.filter((st) => st.teacherCode === teacher.teacherCode).length;
+      const linkedSubs = cur.subscriptions.filter((sub) => sub.teacherCode === teacher.teacherCode).length;
       if (linkedTeaches > 0 || linkedSubs > 0) {
         return {
           ok: false,
           error: `Cannot delete "${teacher.teacherName}" because ${linkedTeaches} subject assignment(s) and ${linkedSubs} subscription(s) reference them.`,
         };
       }
-      setDb((prev) => ({ ...prev, teachers: prev.teachers.filter((t) => t.id !== id) }));
+      commitDb((prev) => ({ ...prev, teachers: prev.teachers.filter((t) => t.id !== id) }));
       notify('success', 'Teacher deleted', teacher.teacherName);
       return { ok: true };
     },
-    [db.teachers, db.subject_teaches, db.subscriptions, notify]
+    [commitDb, notify]
   );
 
-  // Subject Teaches CRUD
+  const bulkDeleteTeachers = useCallback(
+    (ids: number[]): BulkDeleteResult => {
+      const idSet = new Set(ids);
+      const cur = dbRef.current;
+      const removableIds = new Set<number>();
+      let skipped = 0;
+      cur.teachers.forEach((t) => {
+        if (!idSet.has(t.id)) return;
+        const linked =
+          cur.subject_teaches.some((st) => st.teacherCode === t.teacherCode) ||
+          cur.subscriptions.some((sub) => sub.teacherCode === t.teacherCode);
+        if (linked) skipped += 1;
+        else removableIds.add(t.id);
+      });
+      if (removableIds.size > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          teachers: prev.teachers.filter((t) => !removableIds.has(t.id)),
+        }));
+      }
+      const deleted = removableIds.size;
+      if (deleted > 0) {
+        notify(
+          skipped > 0 ? 'info' : 'success',
+          `Deleted ${deleted} teacher${deleted === 1 ? '' : 's'}`,
+          skipped > 0 ? `Skipped ${skipped} teacher(s) with linked assignments or subscriptions.` : undefined
+        );
+      } else if (skipped > 0) {
+        notify('error', 'No teachers deleted', `All ${skipped} selected teacher(s) have linked records.`);
+      }
+      return { deleted, skipped };
+    },
+    [commitDb, notify]
+  );
+
+  // Subject Teaches CRUD + Bulk Delete
   const addSubjectTeach = useCallback(
     (data: Omit<SubjectTeach, 'id'>): MutationResult => {
       const code = data.subjectTeachesCode.trim();
-      if (db.subject_teaches.some((st) => st.subjectTeachesCode.toLowerCase() === code.toLowerCase())) {
+      if (dbRef.current.subject_teaches.some((st) => st.subjectTeachesCode.toLowerCase() === code.toLowerCase())) {
         return { ok: false, error: `Assignment code "${code}" already exists.` };
       }
-      const dupPair = db.subject_teaches.some(
+      const dupPair = dbRef.current.subject_teaches.some(
         (st) =>
           st.schoolCode === data.schoolCode &&
           st.teacherCode === data.teacherCode &&
@@ -785,24 +1282,24 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       if (dupPair) {
         return { ok: false, error: 'This teacher is already assigned to teach that subject at this school.' };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         subject_teaches: [...prev.subject_teaches, { ...data, subjectTeachesCode: code, id: getNextId(prev.subject_teaches) }],
       }));
       notify('success', 'Subject assignment added', code);
       return { ok: true };
     },
-    [db.subject_teaches, notify]
+    [commitDb, notify]
   );
 
   const updateSubjectTeach = useCallback(
     (id: number, data: Omit<SubjectTeach, 'id'>): MutationResult => {
       const code = data.subjectTeachesCode.trim();
-      const conflict = db.subject_teaches.some(
+      const conflict = dbRef.current.subject_teaches.some(
         (st) => st.id !== id && st.subjectTeachesCode.toLowerCase() === code.toLowerCase()
       );
       if (conflict) return { ok: false, error: `Assignment code "${code}" already exists.` };
-      const dupPair = db.subject_teaches.some(
+      const dupPair = dbRef.current.subject_teaches.some(
         (st) =>
           st.id !== id &&
           st.schoolCode === data.schoolCode &&
@@ -812,10 +1309,10 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       if (dupPair) {
         return { ok: false, error: 'This teacher is already assigned to teach that subject at this school.' };
       }
-      const existing = db.subject_teaches.find((st) => st.id === id);
+      const existing = dbRef.current.subject_teaches.find((st) => st.id === id);
       if (!existing) return { ok: false, error: 'Subject assignment not found.' };
 
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         subject_teaches: prev.subject_teaches.map((st) => (st.id === id ? { ...data, subjectTeachesCode: code, id } : st)),
         classes:
@@ -826,86 +1323,136 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Subject assignment updated', code);
       return { ok: true };
     },
-    [db.subject_teaches, notify]
+    [commitDb, notify]
   );
 
   const deleteSubjectTeach = useCallback(
     (id: number): MutationResult => {
-      const st = db.subject_teaches.find((x) => x.id === id);
+      const cur = dbRef.current;
+      const st = cur.subject_teaches.find((x) => x.id === id);
       if (!st) return { ok: false, error: 'Subject assignment not found.' };
-      const linkedClasses = db.classes.filter((c) => c.subjectTeachesCode === st.subjectTeachesCode).length;
+      const linkedClasses = cur.classes.filter((c) => c.subjectTeachesCode === st.subjectTeachesCode).length;
       if (linkedClasses > 0) {
         return {
           ok: false,
           error: `Cannot delete "${st.subjectTeachesCode}" because ${linkedClasses} class(es) reference this assignment.`,
         };
       }
-      setDb((prev) => ({ ...prev, subject_teaches: prev.subject_teaches.filter((x) => x.id !== id) }));
+      commitDb((prev) => ({ ...prev, subject_teaches: prev.subject_teaches.filter((x) => x.id !== id) }));
       notify('success', 'Subject assignment removed', st.subjectTeachesCode);
       return { ok: true };
     },
-    [db.classes, db.subject_teaches, notify]
+    [commitDb, notify]
   );
 
-  // Subscriptions CRUD
+  const bulkDeleteSubjectTeaches = useCallback(
+    (ids: number[]): BulkDeleteResult => {
+      const idSet = new Set(ids);
+      const cur = dbRef.current;
+      const removableIds = new Set<number>();
+      let skipped = 0;
+      cur.subject_teaches.forEach((st) => {
+        if (!idSet.has(st.id)) return;
+        const linked = cur.classes.some((c) => c.subjectTeachesCode === st.subjectTeachesCode);
+        if (linked) skipped += 1;
+        else removableIds.add(st.id);
+      });
+      if (removableIds.size > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          subject_teaches: prev.subject_teaches.filter((st) => !removableIds.has(st.id)),
+        }));
+      }
+      const deleted = removableIds.size;
+      if (deleted > 0) {
+        notify(
+          skipped > 0 ? 'info' : 'success',
+          `Removed ${deleted} subject assignment${deleted === 1 ? '' : 's'}`,
+          skipped > 0 ? `Skipped ${skipped} assignment(s) linked to classes.` : undefined
+        );
+      } else if (skipped > 0) {
+        notify('error', 'No assignments removed', `All ${skipped} selected assignment(s) are linked to classes.`);
+      }
+      return { deleted, skipped };
+    },
+    [commitDb, notify]
+  );
+
+  // Subscriptions CRUD + Bulk Delete
   const addSubscription = useCallback(
     (data: Omit<Subscription, 'id'>): MutationResult => {
       const code = data.subsCode.trim();
-      if (db.subscriptions.some((s) => s.subsCode.toLowerCase() === code.toLowerCase())) {
+      if (dbRef.current.subscriptions.some((s) => s.subsCode.toLowerCase() === code.toLowerCase())) {
         return { ok: false, error: `Subscription code "${code}" already exists.` };
       }
       if (data.dateExpired < data.dateAcquired) {
         return { ok: false, error: 'Expiration date must be on or after the date acquired.' };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         subscriptions: [...prev.subscriptions, { ...data, subsCode: code, id: getNextId(prev.subscriptions) }],
       }));
       notify('success', 'Subscription created', `${code} for ${data.teacherCode}`);
       return { ok: true };
     },
-    [db.subscriptions, notify]
+    [commitDb, notify]
   );
 
   const updateSubscription = useCallback(
     (id: number, data: Omit<Subscription, 'id'>): MutationResult => {
       const code = data.subsCode.trim();
-      const conflict = db.subscriptions.some(
+      const conflict = dbRef.current.subscriptions.some(
         (s) => s.id !== id && s.subsCode.toLowerCase() === code.toLowerCase()
       );
       if (conflict) return { ok: false, error: `Subscription code "${code}" already exists.` };
       if (data.dateExpired < data.dateAcquired) {
         return { ok: false, error: 'Expiration date must be on or after the date acquired.' };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         subscriptions: prev.subscriptions.map((s) => (s.id === id ? { ...data, subsCode: code, id } : s)),
       }));
       notify('success', 'Subscription updated', code);
       return { ok: true };
     },
-    [db.subscriptions, notify]
+    [commitDb, notify]
   );
 
   const deleteSubscription = useCallback(
     (id: number): MutationResult => {
-      const sub = db.subscriptions.find((s) => s.id === id);
+      const sub = dbRef.current.subscriptions.find((s) => s.id === id);
       if (!sub) return { ok: false, error: 'Subscription not found.' };
-      setDb((prev) => ({ ...prev, subscriptions: prev.subscriptions.filter((s) => s.id !== id) }));
+      commitDb((prev) => ({ ...prev, subscriptions: prev.subscriptions.filter((s) => s.id !== id) }));
       notify('success', 'Subscription deleted', sub.subsCode);
       return { ok: true };
     },
-    [db.subscriptions, notify]
+    [commitDb, notify]
+  );
+
+  const bulkDeleteSubscriptions = useCallback(
+    (ids: number[]): BulkDeleteResult => {
+      const idSet = new Set(ids);
+      const count = dbRef.current.subscriptions.filter((s) => idSet.has(s.id)).length;
+      if (count > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          subscriptions: prev.subscriptions.filter((s) => !idSet.has(s.id)),
+        }));
+        notify('success', `Deleted ${count} subscription${count === 1 ? '' : 's'}`);
+      }
+      return { deleted: count, skipped: 0 };
+    },
+    [commitDb, notify]
   );
 
   const renewSubscription = useCallback(
     (id: number, days: number): MutationResult => {
-      const sub = db.subscriptions.find((s) => s.id === id);
+      const sub = dbRef.current.subscriptions.find((s) => s.id === id);
       if (!sub) return { ok: false, error: 'Subscription not found.' };
       const today = getTodayISO();
       const baseDate = sub.dateExpired > today ? sub.dateExpired : today;
       const newExpiry = addDaysISO(baseDate, days);
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         subscriptions: prev.subscriptions.map((s) =>
           s.id === id ? { ...s, dateExpired: newExpiry } : s
@@ -914,37 +1461,37 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Subscription renewed', `${sub.subsCode} extended through ${newExpiry}.`);
       return { ok: true };
     },
-    [db.subscriptions, notify]
+    [commitDb, notify]
   );
 
-  // Students CRUD
+  // Students CRUD + Bulk Delete
   const addStudent = useCallback(
     (data: Omit<Student, 'id'>): MutationResult => {
       const code = data.studentCode.trim();
-      if (db.students.some((s) => s.studentCode.toLowerCase() === code.toLowerCase())) {
+      if (dbRef.current.students.some((s) => s.studentCode.toLowerCase() === code.toLowerCase())) {
         return { ok: false, error: `Student code "${code}" already exists.` };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         students: [...prev.students, { ...data, studentCode: code, id: getNextId(prev.students) }],
       }));
       notify('success', 'Student registered', data.completeName);
       return { ok: true };
     },
-    [db.students, notify]
+    [commitDb, notify]
   );
 
   const updateStudent = useCallback(
     (id: number, data: Omit<Student, 'id'>): MutationResult => {
       const code = data.studentCode.trim();
-      const conflict = db.students.some(
+      const conflict = dbRef.current.students.some(
         (s) => s.id !== id && s.studentCode.toLowerCase() === code.toLowerCase()
       );
       if (conflict) return { ok: false, error: `Student code "${code}" already exists.` };
-      const existing = db.students.find((s) => s.id === id);
+      const existing = dbRef.current.students.find((s) => s.id === id);
       if (!existing) return { ok: false, error: 'Student not found.' };
 
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         students: prev.students.map((s) => (s.id === id ? { ...data, studentCode: code, id } : s)),
         school_year_section_details:
@@ -963,21 +1510,22 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Student profile updated', data.completeName);
       return { ok: true };
     },
-    [db.students, notify]
+    [commitDb, notify]
   );
 
   const deleteStudent = useCallback(
     (id: number): MutationResult => {
-      const student = db.students.find((s) => s.id === id);
+      const cur = dbRef.current;
+      const student = cur.students.find((s) => s.id === id);
       if (!student) return { ok: false, error: 'Student not found.' };
-      const hasAttendance = db.attendance_details.some((d) => d.studentCode === student.studentCode);
+      const hasAttendance = cur.attendance_details.some((d) => d.studentCode === student.studentCode);
       if (hasAttendance) {
         return {
           ok: false,
           error: `Cannot delete "${student.completeName}" because attendance records exist. Consider marking status as Inactive or Transferred.`,
         };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         students: prev.students.filter((s) => s.id !== id),
         school_year_section_details: prev.school_year_section_details.filter(
@@ -987,37 +1535,77 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Student deleted', student.completeName);
       return { ok: true };
     },
-    [db.attendance_details, db.students, notify]
+    [commitDb, notify]
   );
 
-  // Classes CRUD
+  const bulkDeleteStudents = useCallback(
+    (ids: number[]): BulkDeleteResult => {
+      const idSet = new Set(ids);
+      const cur = dbRef.current;
+      const removableIds = new Set<number>();
+      const removableCodes = new Set<string>();
+      let skipped = 0;
+      cur.students.forEach((st) => {
+        if (!idSet.has(st.id)) return;
+        const hasAttendance = cur.attendance_details.some((d) => d.studentCode === st.studentCode);
+        if (hasAttendance) skipped += 1;
+        else {
+          removableIds.add(st.id);
+          removableCodes.add(st.studentCode);
+        }
+      });
+      if (removableIds.size > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          students: prev.students.filter((s) => !removableIds.has(s.id)),
+          school_year_section_details: prev.school_year_section_details.filter(
+            (d) => !removableCodes.has(d.studentCode)
+          ),
+        }));
+      }
+      const deleted = removableIds.size;
+      if (deleted > 0) {
+        notify(
+          skipped > 0 ? 'info' : 'success',
+          `Deleted ${deleted} student${deleted === 1 ? '' : 's'}`,
+          skipped > 0 ? `Skipped ${skipped} student(s) with attendance history.` : undefined
+        );
+      } else if (skipped > 0) {
+        notify('error', 'No students deleted', `All ${skipped} selected student(s) have attendance history.`);
+      }
+      return { deleted, skipped };
+    },
+    [commitDb, notify]
+  );
+
+  // Classes CRUD + Bulk Delete
   const addClass = useCallback(
     (data: Omit<ClassRecord, 'id'>): MutationResult => {
       const code = data.classCode.trim();
-      if (db.classes.some((c) => c.classCode.toLowerCase() === code.toLowerCase())) {
+      if (dbRef.current.classes.some((c) => c.classCode.toLowerCase() === code.toLowerCase())) {
         return { ok: false, error: `Class code "${code}" already exists.` };
       }
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         classes: [...prev.classes, { ...data, classCode: code, id: getNextId(prev.classes) }],
       }));
       notify('success', 'Class scheduled', `${code} · ${data.schedule}`);
       return { ok: true };
     },
-    [db.classes, notify]
+    [commitDb, notify]
   );
 
   const updateClass = useCallback(
     (id: number, data: Omit<ClassRecord, 'id'>): MutationResult => {
       const code = data.classCode.trim();
-      const conflict = db.classes.some(
+      const conflict = dbRef.current.classes.some(
         (c) => c.id !== id && c.classCode.toLowerCase() === code.toLowerCase()
       );
       if (conflict) return { ok: false, error: `Class code "${code}" already exists.` };
-      const existing = db.classes.find((c) => c.id === id);
+      const existing = dbRef.current.classes.find((c) => c.id === id);
       if (!existing) return { ok: false, error: 'Class not found.' };
 
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         classes: prev.classes.map((c) => (c.id === id ? { ...data, classCode: code, id } : c)),
         attendances:
@@ -1028,35 +1616,69 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Class updated', code);
       return { ok: true };
     },
-    [db.classes, notify]
+    [commitDb, notify]
   );
 
   const deleteClass = useCallback(
     (id: number): MutationResult => {
-      const cls = db.classes.find((c) => c.id === id);
+      const cur = dbRef.current;
+      const cls = cur.classes.find((c) => c.id === id);
       if (!cls) return { ok: false, error: 'Class not found.' };
-      const linked = db.attendances.filter((a) => a.classCode === cls.classCode).length;
+      const linked = cur.attendances.filter((a) => a.classCode === cls.classCode).length;
       if (linked > 0) {
         return {
           ok: false,
           error: `Cannot delete "${cls.classCode}" because ${linked} attendance session(s) are linked to it.`,
         };
       }
-      setDb((prev) => ({ ...prev, classes: prev.classes.filter((c) => c.id !== id) }));
+      commitDb((prev) => ({ ...prev, classes: prev.classes.filter((c) => c.id !== id) }));
       notify('success', 'Class deleted', cls.classCode);
       return { ok: true };
     },
-    [db.attendances, db.classes, notify]
+    [commitDb, notify]
   );
 
-  // Attendance
+  const bulkDeleteClasses = useCallback(
+    (ids: number[]): BulkDeleteResult => {
+      const idSet = new Set(ids);
+      const cur = dbRef.current;
+      const removableIds = new Set<number>();
+      let skipped = 0;
+      cur.classes.forEach((cls) => {
+        if (!idSet.has(cls.id)) return;
+        const linked = cur.attendances.some((a) => a.classCode === cls.classCode);
+        if (linked) skipped += 1;
+        else removableIds.add(cls.id);
+      });
+      if (removableIds.size > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          classes: prev.classes.filter((c) => !removableIds.has(c.id)),
+        }));
+      }
+      const deleted = removableIds.size;
+      if (deleted > 0) {
+        notify(
+          skipped > 0 ? 'info' : 'success',
+          `Deleted ${deleted} class${deleted === 1 ? '' : 'es'}`,
+          skipped > 0 ? `Skipped ${skipped} class(es) with attendance sessions.` : undefined
+        );
+      } else if (skipped > 0) {
+        notify('error', 'No classes deleted', `All ${skipped} selected class(es) have attendance sessions.`);
+      }
+      return { deleted, skipped };
+    },
+    [commitDb, notify]
+  );
+
+  // Attendance + Bulk Delete Sessions
   const createOrOpenAttendanceSession = useCallback(
     (classCode: string, date: string, status: AttendanceSessionStatus = 'Open') => {
-      const existing = db.attendances.find((a) => a.classCode === classCode && a.date === date);
+      const existing = dbRef.current.attendances.find((a) => a.classCode === classCode && a.date === date);
       if (existing) {
         return { ok: true, session: existing };
       }
-      const nextId = getNextId(db.attendances);
+      const nextId = getNextId(dbRef.current.attendances);
       const attendanceCode = `ATT-${date.replace(/-/g, '')}-${String(nextId).padStart(2, '0')}`;
       const session: AttendanceSession = {
         id: nextId,
@@ -1065,33 +1687,33 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         status,
         date,
       };
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         attendances: [...prev.attendances, session],
       }));
       notify('success', 'Attendance session started', `${classCode} on ${date}`);
       return { ok: true, session };
     },
-    [db.attendances, notify]
+    [commitDb, notify]
   );
 
   const updateAttendanceSessionStatus = useCallback(
     (sessionId: number, status: AttendanceSessionStatus): MutationResult => {
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         attendances: prev.attendances.map((a) => (a.id === sessionId ? { ...a, status } : a)),
       }));
       notify('success', `Session marked as ${status}`);
       return { ok: true };
     },
-    [notify]
+    [commitDb, notify]
   );
 
   const deleteAttendanceSession = useCallback(
     (sessionId: number): MutationResult => {
-      const session = db.attendances.find((a) => a.id === sessionId);
+      const session = dbRef.current.attendances.find((a) => a.id === sessionId);
       if (!session) return { ok: false, error: 'Session not found.' };
-      setDb((prev) => ({
+      commitDb((prev) => ({
         ...prev,
         attendances: prev.attendances.filter((a) => a.id !== sessionId),
         attendance_details: prev.attendance_details.filter(
@@ -1101,7 +1723,30 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('success', 'Attendance session deleted', session.attendanceCode);
       return { ok: true };
     },
-    [db.attendances, notify]
+    [commitDb, notify]
+  );
+
+  const bulkDeleteAttendanceSessions = useCallback(
+    (ids: number[]): BulkDeleteResult => {
+      const idSet = new Set(ids);
+      const cur = dbRef.current;
+      const removingCodes = new Set(
+        cur.attendances.filter((a) => idSet.has(a.id)).map((a) => a.attendanceCode)
+      );
+      const count = removingCodes.size;
+      if (count > 0) {
+        commitDb((prev) => ({
+          ...prev,
+          attendances: prev.attendances.filter((a) => !idSet.has(a.id)),
+          attendance_details: prev.attendance_details.filter(
+            (d) => !removingCodes.has(d.attendanceCode)
+          ),
+        }));
+        notify('success', `Deleted ${count} attendance session${count === 1 ? '' : 's'}`);
+      }
+      return { deleted: count, skipped: 0 };
+    },
+    [commitDb, notify]
   );
 
   const saveAttendanceDetailsBatch = useCallback(
@@ -1110,7 +1755,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       details: Omit<AttendanceDetail, 'id' | 'attendanceDetailCode' | 'attendanceCode'>[],
       nextStatus?: AttendanceSessionStatus
     ): MutationResult => {
-      setDb((prev) => {
+      commitDb((prev) => {
         const remaining = prev.attendance_details.filter((d) => d.attendanceCode !== attendanceCode);
         let nextDetId = getNextId(remaining);
         const inserted: AttendanceDetail[] = details.map((item) => {
@@ -1141,7 +1786,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       );
       return { ok: true };
     },
-    [notify]
+    [commitDb, notify]
   );
 
   return (
@@ -1149,6 +1794,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       value={{
         db,
         currentUser,
+        authStatus,
         activePage,
         selectedClassForAttendance,
         toasts,
@@ -1158,6 +1804,11 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         dismissToast,
         notify,
         resetDemoData,
+        refreshDbStatus,
+        testMysqlConnection,
+        switchDatabaseDriver,
+        syncDatabases,
+        setupDefaultAdmin,
         login,
         logout,
         addUser,
@@ -1166,41 +1817,53 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         addSchool,
         updateSchool,
         deleteSchool,
+        bulkDeleteSchools,
         addSchoolYear,
         updateSchoolYear,
         deleteSchoolYear,
+        bulkDeleteSchoolYears,
         setActiveSchoolYear,
         addSection,
         updateSection,
         deleteSection,
+        bulkDeleteSections,
         addSchoolYearSection,
         updateSchoolYearSection,
         deleteSchoolYearSection,
+        bulkDeleteSchoolYearSections,
         enrollStudentInSection,
         unenrollStudentFromSection,
+        bulkUnenrollStudents,
         getDetailsCodeForSySection,
         addSubject,
         updateSubject,
         deleteSubject,
+        bulkDeleteSubjects,
         addTeacher,
         updateTeacher,
         deleteTeacher,
+        bulkDeleteTeachers,
         addSubjectTeach,
         updateSubjectTeach,
         deleteSubjectTeach,
+        bulkDeleteSubjectTeaches,
         addSubscription,
         updateSubscription,
         deleteSubscription,
+        bulkDeleteSubscriptions,
         renewSubscription,
         addStudent,
         updateStudent,
         deleteStudent,
+        bulkDeleteStudents,
         addClass,
         updateClass,
         deleteClass,
+        bulkDeleteClasses,
         createOrOpenAttendanceSession,
         updateAttendanceSessionStatus,
         deleteAttendanceSession,
+        bulkDeleteAttendanceSessions,
         saveAttendanceDetailsBatch,
       }}
     >
@@ -1209,8 +1872,10 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function useAppData(): AppDataContextValue {
+export function useAppData() {
   const ctx = useContext(AppDataContext);
-  if (!ctx) throw new Error('useAppData must be used inside AppDataProvider');
+  if (!ctx) {
+    throw new Error('useAppData must be used inside AppDataProvider');
+  }
   return ctx;
 }

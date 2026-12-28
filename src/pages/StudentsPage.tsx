@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Eye, GraduationCap, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { BulkActionBar, SelectAllCheckbox, useBulkSelection } from '../components/ui/BulkSelectionBar';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
@@ -16,7 +17,7 @@ import {
 } from '../utils/formatters';
 
 export function StudentsPage() {
-  const { db, addStudent, updateStudent, deleteStudent, notify } = useAppData();
+  const { db, addStudent, updateStudent, deleteStudent, bulkDeleteStudents, notify } = useAppData();
   const [search, setSearch] = useState('');
   const [schoolFilter, setSchoolFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | StudentStatus>('ALL');
@@ -26,6 +27,7 @@ export function StudentsPage() {
   const [editing, setEditing] = useState<Student | null>(null);
   const [viewing, setViewing] = useState<Student | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Student | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   // Form fields matching ERD students table
   const [studentCode, setStudentCode] = useState('');
@@ -80,6 +82,7 @@ export function StudentsPage() {
   }, [db.students, search, schoolFilter, statusFilter, sexFilter, studentSectionLabels]);
 
   const pagination = usePagination(filtered, 10);
+  const selection = useBulkSelection(pagination.paginatedItems, filtered);
 
   const openCreate = () => {
     setEditing(null);
@@ -288,11 +291,28 @@ export function StudentsPage() {
           onAction={openCreate}
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="space-y-3">
+          <BulkActionBar
+            selectedCount={selection.selectedCount}
+            totalFilteredCount={filtered.length}
+            onSelectAllFiltered={() => selection.selectIds(filtered.map((st) => st.id))}
+            onClear={selection.clearSelection}
+            onDelete={() => setConfirmBulkDelete(true)}
+            deleteLabel="Delete Students"
+          />
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                <th className="w-10 px-4 py-3">
+                  <SelectAllCheckbox
+                    checked={selection.isAllSelected}
+                    indeterminate={selection.isSomeSelected}
+                    onChange={selection.toggleAll}
+                    ariaLabel="Select all students on this page"
+                  />
+                </th>
                 <th className="px-5 py-3">Student</th>
                 <th className="px-5 py-3">School / Section</th>
                 <th className="px-5 py-3">Sex / Birthdate</th>
@@ -303,7 +323,19 @@ export function StudentsPage() {
             </thead>
             <tbody className="divide-y divide-slate-200">
               {pagination.paginatedItems.map((st) => (
-                <tr key={st.id} className="hover:bg-slate-50/70">
+                <tr
+                  key={st.id}
+                  className={`hover:bg-slate-50/70 ${selection.isSelected(st.id) ? 'bg-blue-50/40' : ''}`}
+                >
+                  <td className="w-10 px-4 py-3.5">
+                    <input
+                      type="checkbox"
+                      checked={selection.isSelected(st.id)}
+                      onChange={() => selection.toggleOne(st.id)}
+                      aria-label={`Select ${st.completeName}`}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                    />
+                  </td>
                   <td className="px-5 py-3.5">
                     <p className="font-semibold text-slate-900">{st.completeName}</p>
                     <p className="font-mono text-xs text-slate-500">{st.studentCode}</p>
@@ -370,6 +402,7 @@ export function StudentsPage() {
             onPageChange={pagination.setPage}
             onPageSizeChange={pagination.setPageSize}
           />
+          </div>
         </div>
       )}
 
@@ -658,6 +691,19 @@ export function StudentsPage() {
             if (!res.ok) notify('error', 'Cannot delete student', res.error);
           }
           setPendingDelete(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDelete}
+        title="Delete Selected Students"
+        message={`Delete ${selection.selectedCount} selected student(s)? Students with attendance history will be skipped safely.`}
+        confirmLabel={`Delete (${selection.selectedCount})`}
+        onCancel={() => setConfirmBulkDelete(false)}
+        onConfirm={() => {
+          bulkDeleteStudents(selection.getSelectedArray());
+          selection.clearSelection();
+          setConfirmBulkDelete(false);
         }}
       />
     </div>

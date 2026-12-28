@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Building2, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { BulkActionBar, SelectAllCheckbox, useBulkSelection } from '../components/ui/BulkSelectionBar';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
@@ -10,12 +11,13 @@ import { RecordStatus, School } from '../types/schema';
 import { generateCode, getNextId } from '../utils/formatters';
 
 export function SchoolsPage() {
-  const { db, addSchool, updateSchool, deleteSchool, notify } = useAppData();
+  const { db, addSchool, updateSchool, deleteSchool, bulkDeleteSchools, notify } = useAppData();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | RecordStatus>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<School | null>(null);
   const [pendingDelete, setPendingDelete] = useState<School | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   const [schoolCode, setSchoolCode] = useState('');
   const [schoolName, setSchoolName] = useState('');
@@ -37,6 +39,7 @@ export function SchoolsPage() {
   }, [db.schools, search, statusFilter]);
 
   const pagination = usePagination(filtered, 10);
+  const selection = useBulkSelection(pagination.paginatedItems, filtered);
 
   const linkedCounts = useMemo(() => {
     const map = new Map<string, { students: number; sections: number; subjects: number }>();
@@ -155,11 +158,28 @@ export function SchoolsPage() {
           onAction={openCreate}
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="space-y-3">
+          <BulkActionBar
+            selectedCount={selection.selectedCount}
+            totalFilteredCount={filtered.length}
+            onSelectAllFiltered={() => selection.selectIds(filtered.map((s) => s.id))}
+            onClear={selection.clearSelection}
+            onDelete={() => setConfirmBulkDelete(true)}
+            deleteLabel="Delete Schools"
+          />
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                <th className="w-10 px-4 py-3">
+                  <SelectAllCheckbox
+                    checked={selection.isAllSelected}
+                    indeterminate={selection.isSomeSelected}
+                    onChange={selection.toggleAll}
+                    ariaLabel="Select all schools on this page"
+                  />
+                </th>
                 <th className="px-5 py-3">School Code</th>
                 <th className="px-5 py-3">School Name</th>
                 <th className="px-5 py-3">Address</th>
@@ -178,7 +198,19 @@ export function SchoolsPage() {
                   subjects: 0,
                 };
                 return (
-                  <tr key={school.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={school.id}
+                    className={`hover:bg-slate-50/70 ${selection.isSelected(school.id) ? 'bg-blue-50/40' : ''}`}
+                  >
+                    <td className="w-10 px-4 py-3.5">
+                      <input
+                        type="checkbox"
+                        checked={selection.isSelected(school.id)}
+                        onChange={() => selection.toggleOne(school.id)}
+                        aria-label={`Select ${school.schoolName}`}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                      />
+                    </td>
                     <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
                       {school.schoolCode}
                     </td>
@@ -231,6 +263,7 @@ export function SchoolsPage() {
             onPageChange={pagination.setPage}
             onPageSizeChange={pagination.setPageSize}
           />
+          </div>
         </div>
       )}
 
@@ -321,6 +354,19 @@ export function SchoolsPage() {
             if (!res.ok) notify('error', 'Cannot delete school', res.error);
           }
           setPendingDelete(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDelete}
+        title="Delete Selected Schools"
+        message={`Delete ${selection.selectedCount} selected school(s)? Schools with linked records will be skipped safely.`}
+        confirmLabel={`Delete (${selection.selectedCount})`}
+        onCancel={() => setConfirmBulkDelete(false)}
+        onConfirm={() => {
+          bulkDeleteSchools(selection.getSelectedArray());
+          selection.clearSelection();
+          setConfirmBulkDelete(false);
         }}
       />
     </div>

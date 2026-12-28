@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { CalendarRange, Check, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { BulkActionBar, SelectAllCheckbox, useBulkSelection } from '../components/ui/BulkSelectionBar';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
@@ -14,6 +15,7 @@ export function SchoolYearsPage() {
     addSchoolYear,
     updateSchoolYear,
     deleteSchoolYear,
+    bulkDeleteSchoolYears,
     setActiveSchoolYear,
     notify,
   } = useAppData();
@@ -23,6 +25,7 @@ export function SchoolYearsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SchoolYear | null>(null);
   const [pendingDelete, setPendingDelete] = useState<SchoolYear | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   const [syCode, setSyCode] = useState('');
   const [schoolCode, setSchoolCode] = useState('');
@@ -49,6 +52,7 @@ export function SchoolYearsPage() {
   }, [db.school_years, search, schoolFilter, schoolMap]);
 
   const pagination = usePagination(filtered, 10);
+  const selection = useBulkSelection(pagination.paginatedItems, filtered);
 
   const openCreate = () => {
     const defaultSchool = db.schools[0]?.schoolCode ?? '';
@@ -152,11 +156,28 @@ export function SchoolYearsPage() {
           onAction={openCreate}
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="space-y-3">
+          <BulkActionBar
+            selectedCount={selection.selectedCount}
+            totalFilteredCount={filtered.length}
+            onSelectAllFiltered={() => selection.selectIds(filtered.map((sy) => sy.id))}
+            onClear={selection.clearSelection}
+            onDelete={() => setConfirmBulkDelete(true)}
+            deleteLabel="Delete School Years"
+          />
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                <th className="w-10 px-4 py-3">
+                  <SelectAllCheckbox
+                    checked={selection.isAllSelected}
+                    indeterminate={selection.isSomeSelected}
+                    onChange={selection.toggleAll}
+                    ariaLabel="Select all school years on this page"
+                  />
+                </th>
                 <th className="px-5 py-3">SY Code</th>
                 <th className="px-5 py-3">Academic Year</th>
                 <th className="px-5 py-3">School</th>
@@ -171,7 +192,19 @@ export function SchoolYearsPage() {
                   (sys) => sys.syCode === sy.syCode
                 ).length;
                 return (
-                  <tr key={sy.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={sy.id}
+                    className={`hover:bg-slate-50/70 ${selection.isSelected(sy.id) ? 'bg-blue-50/40' : ''}`}
+                  >
+                    <td className="w-10 px-4 py-3.5">
+                      <input
+                        type="checkbox"
+                        checked={selection.isSelected(sy.id)}
+                        onChange={() => selection.toggleOne(sy.id)}
+                        aria-label={`Select ${sy.syCode}`}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                      />
+                    </td>
                     <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
                       {sy.syCode}
                     </td>
@@ -228,6 +261,7 @@ export function SchoolYearsPage() {
             onPageChange={pagination.setPage}
             onPageSizeChange={pagination.setPageSize}
           />
+          </div>
         </div>
       )}
 
@@ -324,6 +358,19 @@ export function SchoolYearsPage() {
             if (!res.ok) notify('error', 'Cannot delete school year', res.error);
           }
           setPendingDelete(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDelete}
+        title="Delete Selected School Years"
+        message={`Delete ${selection.selectedCount} selected school year(s)? Terms with assigned sections will be skipped safely.`}
+        confirmLabel={`Delete (${selection.selectedCount})`}
+        onCancel={() => setConfirmBulkDelete(false)}
+        onConfirm={() => {
+          bulkDeleteSchoolYears(selection.getSelectedArray());
+          selection.clearSelection();
+          setConfirmBulkDelete(false);
         }}
       />
     </div>

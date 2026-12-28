@@ -8,6 +8,7 @@ import {
   Trash2,
   Unlock,
 } from 'lucide-react';
+import { BulkActionBar, SelectAllCheckbox, useBulkSelection } from '../components/ui/BulkSelectionBar';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Pagination, usePagination } from '../components/ui/Pagination';
@@ -41,6 +42,7 @@ export function AttendancePage() {
     saveAttendanceDetailsBatch,
     updateAttendanceSessionStatus,
     deleteAttendanceSession,
+    bulkDeleteAttendanceSessions,
   } = useAppData();
 
   const [tab, setTab] = useState<'rollcall' | 'history'>('rollcall');
@@ -58,6 +60,7 @@ export function AttendancePage() {
   const [historyStatus, setHistoryStatus] = useState('ALL');
   const [historySchoolFilter, setHistorySchoolFilter] = useState('ALL');
   const [pendingDeleteSession, setPendingDeleteSession] = useState<AttendanceSession | null>(null);
+  const [confirmBulkDeleteSessions, setConfirmBulkDeleteSessions] = useState(false);
 
   const lookups = useMemo(() => {
     const classMap = new Map(db.classes.map((c) => [c.classCode, c]));
@@ -294,6 +297,7 @@ export function AttendancePage() {
   }, [db.attendances, db.attendance_details, historySearch, historyStatus, historySchoolFilter, lookups]);
 
   const historyPagination = usePagination(filteredHistory, 10);
+  const historySelection = useBulkSelection(historyPagination.paginatedItems, filteredHistory);
 
   const remarkButtonClass = (active: boolean, remark: AttendanceRemark) => {
     if (!active) {
@@ -649,90 +653,120 @@ export function AttendancePage() {
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                    <th className="px-5 py-3">Date</th>
-                    <th className="px-5 py-3">Attendance Code</th>
-                    <th className="px-5 py-3">Class / Subject</th>
-                    <th className="px-5 py-3 text-right">Present / Late / Absent</th>
-                    <th className="px-5 py-3 text-right">Rate</th>
-                    <th className="px-5 py-3">Status</th>
-                    <th className="px-5 py-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {filteredHistory.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="px-5 py-10 text-center text-sm text-slate-400">
-                        No attendance sessions found.
-                      </td>
+          <div className="space-y-3">
+            <BulkActionBar
+              selectedCount={historySelection.selectedCount}
+              totalFilteredCount={filteredHistory.length}
+              onSelectAllFiltered={() => historySelection.selectIds(filteredHistory.map((s) => s.id))}
+              onClear={historySelection.clearSelection}
+              onDelete={() => setConfirmBulkDeleteSessions(true)}
+              deleteLabel="Delete Sessions"
+            />
+            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                      <th className="w-10 px-4 py-3">
+                        <SelectAllCheckbox
+                          checked={historySelection.isAllSelected}
+                          indeterminate={historySelection.isSomeSelected}
+                          onChange={historySelection.toggleAll}
+                          ariaLabel="Select all sessions on this page"
+                        />
+                      </th>
+                      <th className="px-5 py-3">Date</th>
+                      <th className="px-5 py-3">Attendance Code</th>
+                      <th className="px-5 py-3">Class / Subject</th>
+                      <th className="px-5 py-3 text-right">Present / Late / Absent</th>
+                      <th className="px-5 py-3 text-right">Rate</th>
+                      <th className="px-5 py-3">Status</th>
+                      <th className="px-5 py-3 text-right">Actions</th>
                     </tr>
-                  ) : (
-                    historyPagination.paginatedItems.map((s) => (
-                      <tr key={s.id} className="hover:bg-slate-50/70">
-                        <td className="px-5 py-3.5 font-mono text-xs text-slate-600 whitespace-nowrap tabular-nums">
-                          {formatDateShort(s.date)}
-                        </td>
-                        <td className="px-5 py-3.5 font-mono text-xs text-slate-700 whitespace-nowrap">
-                          {s.attendanceCode}
-                        </td>
-                        <td className="px-5 py-3.5">
-                          <p className="font-medium text-slate-900">{s.subjectName}</p>
-                          <p className="font-mono text-xs text-slate-500">{s.classCode}</p>
-                        </td>
-                        <td className="px-5 py-3.5 text-right font-mono text-xs tabular-nums whitespace-nowrap">
-                          <span className="text-emerald-700">{s.present}</span>
-                          <span className="mx-1 text-slate-300">/</span>
-                          <span className="text-amber-700">{s.late}</span>
-                          <span className="mx-1 text-slate-300">/</span>
-                          <span className="text-red-700">{s.absent}</span>
-                        </td>
-                        <td className="px-5 py-3.5 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                          {s.total > 0 ? `${s.rate}%` : '—'}
-                        </td>
-                        <td className="px-5 py-3.5 whitespace-nowrap">
-                          <StatusText status={s.status} />
-                        </td>
-                        <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const cls = lookups.classMap.get(s.classCode);
-                              const sub = cls ? lookups.subjectMap.get(cls.subjectCode) : undefined;
-                              if (sub) setSchoolFilter(sub.schoolCode);
-                              setSelectedClassCode(s.classCode);
-                              setSelectedDate(s.date);
-                              setTab('rollcall');
-                            }}
-                            className="mr-2 text-xs font-semibold text-blue-700 hover:text-blue-800"
-                          >
-                            Open
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPendingDeleteSession(s)}
-                            className="inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
-                            aria-label={`Delete ${s.attendanceCode}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {filteredHistory.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-5 py-10 text-center text-sm text-slate-400">
+                          No attendance sessions found.
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : (
+                      historyPagination.paginatedItems.map((s) => (
+                        <tr
+                          key={s.id}
+                          className={`hover:bg-slate-50/70 ${historySelection.isSelected(s.id) ? 'bg-blue-50/40' : ''}`}
+                        >
+                          <td className="w-10 px-4 py-3.5">
+                            <input
+                              type="checkbox"
+                              checked={historySelection.isSelected(s.id)}
+                              onChange={() => historySelection.toggleOne(s.id)}
+                              aria-label={`Select ${s.attendanceCode}`}
+                              className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                            />
+                          </td>
+                          <td className="px-5 py-3.5 font-mono text-xs text-slate-600 whitespace-nowrap tabular-nums">
+                            {formatDateShort(s.date)}
+                          </td>
+                          <td className="px-5 py-3.5 font-mono text-xs text-slate-700 whitespace-nowrap">
+                            {s.attendanceCode}
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <p className="font-medium text-slate-900">{s.subjectName}</p>
+                            <p className="font-mono text-xs text-slate-500">{s.classCode}</p>
+                          </td>
+                          <td className="px-5 py-3.5 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                            <span className="text-emerald-700">{s.present}</span>
+                            <span className="mx-1 text-slate-300">/</span>
+                            <span className="text-amber-700">{s.late}</span>
+                            <span className="mx-1 text-slate-300">/</span>
+                            <span className="text-red-700">{s.absent}</span>
+                          </td>
+                          <td className="px-5 py-3.5 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                            {s.total > 0 ? `${s.rate}%` : '—'}
+                          </td>
+                          <td className="px-5 py-3.5 whitespace-nowrap">
+                            <StatusText status={s.status} />
+                          </td>
+                          <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cls = lookups.classMap.get(s.classCode);
+                                const sub = cls ? lookups.subjectMap.get(cls.subjectCode) : undefined;
+                                if (sub) setSchoolFilter(sub.schoolCode);
+                                setSelectedClassCode(s.classCode);
+                                setSelectedDate(s.date);
+                                setTab('rollcall');
+                              }}
+                              className="mr-2 text-xs font-semibold text-blue-700 hover:text-blue-800"
+                            >
+                              Open
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteSession(s)}
+                              className="inline-flex rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
+                              aria-label={`Delete ${s.attendanceCode}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                currentPage={historyPagination.page}
+                totalItems={historyPagination.totalItems}
+                pageSize={historyPagination.pageSize}
+                onPageChange={historyPagination.setPage}
+                onPageSizeChange={historyPagination.setPageSize}
+              />
             </div>
-            <Pagination
-              currentPage={historyPagination.page}
-              totalItems={historyPagination.totalItems}
-              pageSize={historyPagination.pageSize}
-              onPageChange={historyPagination.setPage}
-              onPageSizeChange={historyPagination.setPageSize}
-            />
           </div>
         </div>
       )}
@@ -748,6 +782,19 @@ export function AttendancePage() {
             deleteAttendanceSession(pendingDeleteSession.id);
           }
           setPendingDeleteSession(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDeleteSessions}
+        title="Delete Selected Attendance Sessions"
+        message={`Delete ${historySelection.selectedCount} selected attendance session(s) and all associated student details?`}
+        confirmLabel={`Delete (${historySelection.selectedCount})`}
+        onCancel={() => setConfirmBulkDeleteSessions(false)}
+        onConfirm={() => {
+          bulkDeleteAttendanceSessions(historySelection.getSelectedArray());
+          historySelection.clearSelection();
+          setConfirmBulkDeleteSessions(false);
         }}
       />
     </div>

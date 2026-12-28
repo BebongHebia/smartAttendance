@@ -1,0 +1,128 @@
+-- Smart Attendance MySQL Schema
+-- Import this file into localhost MySQL (e.g., phpMyAdmin / MySQL Workbench / CLI)
+
+CREATE DATABASE IF NOT EXISTS `smar_attendance_db`
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+
+USE `smar_attendance_db`;
+
+CREATE TABLE IF NOT EXISTS users (
+  id INT PRIMARY KEY,
+  userCode VARCHAR(64) NOT NULL UNIQUE,
+  completeName VARCHAR(255) NOT NULL,
+  username VARCHAR(128) NOT NULL UNIQUE,
+  passwordHash VARCHAR(255) NOT NULL,
+  role VARCHAR(64) NOT NULL DEFAULT 'Admin'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS schools (
+  id INT PRIMARY KEY,
+  schoolCode VARCHAR(64) NOT NULL UNIQUE,
+  schoolName VARCHAR(255) NOT NULL,
+  address VARCHAR(500) NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'Active'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS school_years (
+  id INT PRIMARY KEY,
+  syCode VARCHAR(64) NOT NULL UNIQUE,
+  schoolCode VARCHAR(64) NOT NULL,
+  schoolYear VARCHAR(64) NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'Active'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS sections (
+  id INT PRIMARY KEY,
+  sectionCode VARCHAR(64) NOT NULL UNIQUE,
+  schoolCode VARCHAR(64) NOT NULL,
+  section VARCHAR(128) NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'Active'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS school_year_sections (
+  id INT PRIMARY KEY,
+  syCode VARCHAR(64) NOT NULL,
+  sectionCode VARCHAR(64) NOT NULL,
+  grade_level VARCHAR(64) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS school_year_section_details (
+  id INT PRIMARY KEY,
+  sySectionDetailsCode VARCHAR(128) NOT NULL,
+  sySectionId INT NOT NULL,
+  studentCode VARCHAR(64) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS subjects (
+  id INT PRIMARY KEY,
+  subjectCode VARCHAR(64) NOT NULL UNIQUE,
+  schoolCode VARCHAR(64) NOT NULL,
+  subjectName VARCHAR(255) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS teachers (
+  id INT PRIMARY KEY,
+  teacherCode VARCHAR(64) NOT NULL UNIQUE,
+  schoolCode VARCHAR(64) NOT NULL,
+  teacherName VARCHAR(255) NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'Active'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS subject_teaches (
+  id INT PRIMARY KEY,
+  subjectTeachesCode VARCHAR(64) NOT NULL UNIQUE,
+  schoolCode VARCHAR(64) NOT NULL,
+  teacherCode VARCHAR(64) NOT NULL,
+  subjectCode VARCHAR(64) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id INT PRIMARY KEY,
+  subsCode VARCHAR(64) NOT NULL UNIQUE,
+  teacherCode VARCHAR(64) NOT NULL,
+  dateAcquired VARCHAR(32) NOT NULL,
+  dateExpired VARCHAR(32) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS students (
+  id INT PRIMARY KEY,
+  studentCode VARCHAR(64) NOT NULL UNIQUE,
+  schoolCode VARCHAR(64) NOT NULL,
+  completeName VARCHAR(255) NOT NULL,
+  sex VARCHAR(16) NOT NULL,
+  bday VARCHAR(32) NOT NULL,
+  address VARCHAR(500) NOT NULL,
+  phone VARCHAR(64) NOT NULL,
+  parentName VARCHAR(255) NOT NULL,
+  parentPhone VARCHAR(64) NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'Active'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS classes (
+  id INT PRIMARY KEY,
+  classCode VARCHAR(64) NOT NULL UNIQUE,
+  subjectCode VARCHAR(64) NOT NULL,
+  sySectionDetailsCode VARCHAR(128) NOT NULL,
+  subjectTeachesCode VARCHAR(64) NOT NULL,
+  schedule VARCHAR(128) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS attendances (
+  id INT PRIMARY KEY,
+  attendanceCode VARCHAR(64) NOT NULL UNIQUE,
+  classCode VARCHAR(64) NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'Open',
+  date VARCHAR(32) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS attendance_details (
+  id INT PRIMARY KEY,
+  attendanceDetailCode VARCHAR(64) NOT NULL UNIQUE,
+  attendanceCode VARCHAR(64) NOT NULL,
+  studentCode VARCHAR(64) NOT NULL,
+  remark VARCHAR(32) NOT NULL,
+  note VARCHAR(500) NULL,
+  isLate TINYINT(1) NOT NULL DEFAULT 0,
+  timeArrival VARCHAR(32) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -48,7 +48,7 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
     setShowForm(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!completeName.trim() || !username.trim() || !userCode.trim()) {
       setError('All required fields must be filled out.');
@@ -59,14 +59,14 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
       return;
     }
     const res = editing
-      ? updateUser(editing.id, {
+      ? await updateUser(editing.id, {
           userCode,
           completeName,
           username,
           role,
           password: password || undefined,
         })
-      : addUser({ userCode, completeName, username, password, role });
+      : await addUser({ userCode, completeName, username, password, role });
 
     if (!res.ok) {
       setError(res.error ?? 'Could not save user.');
@@ -260,8 +260,9 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
           if (pendingDelete) {
-            const res = deleteUser(pendingDelete.id);
-            if (!res.ok) setError(res.error ?? 'Could not delete user.');
+            void deleteUser(pendingDelete.id).then((res) => {
+              if (!res.ok) setError(res.error ?? 'Could not delete user.');
+            });
           }
           setPendingDelete(null);
         }}

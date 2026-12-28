@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Download, KeyRound, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { BulkActionBar, SelectAllCheckbox, useBulkSelection } from '../components/ui/BulkSelectionBar';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
@@ -25,6 +26,7 @@ export function SubscriptionsPage() {
     addSubscription,
     updateSubscription,
     deleteSubscription,
+    bulkDeleteSubscriptions,
     renewSubscription,
     notify,
   } = useAppData();
@@ -36,6 +38,7 @@ export function SubscriptionsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Subscription | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Subscription | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   // Modal form fields (cascading School -> Teacher)
   const [subsCode, setSubsCode] = useState('');
@@ -98,6 +101,7 @@ export function SubscriptionsPage() {
   }, [enriched, search, schoolFilter, statusFilter]);
 
   const pagination = usePagination(filtered, 10);
+  const selection = useBulkSelection(pagination.paginatedItems, filtered);
 
   const modalTeachers = useMemo(() => {
     if (!formSchoolCode) return [];
@@ -203,7 +207,7 @@ export function SubscriptionsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Subscription</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Manage teacher data-access subscriptions, validity periods, and renewals.
+            Manage teacher mobile application subscriptions, validity periods, and renewals.
           </p>
         </div>
 
@@ -237,7 +241,7 @@ export function SubscriptionsPage() {
           </p>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Active Access</p>
+          <p className="text-xs font-medium text-slate-500">Active (Mobile App)</p>
           <p className="mt-2 font-display text-2xl font-bold text-emerald-700 tabular-nums">
             {counts.active}
           </p>
@@ -319,16 +323,33 @@ export function SubscriptionsPage() {
         <EmptyState
           icon={<KeyRound className="h-8 w-8" />}
           title="No subscriptions found"
-          description="Create a subscription record to grant and track teacher access to academic data."
+          description="Create a subscription record to manage teacher access for the mobile application."
           actionLabel="Add Subscription"
           onAction={openCreate}
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="space-y-3">
+          <BulkActionBar
+            selectedCount={selection.selectedCount}
+            totalFilteredCount={filtered.length}
+            onSelectAllFiltered={() => selection.selectIds(filtered.map((item) => item.id))}
+            onClear={selection.clearSelection}
+            onDelete={() => setConfirmBulkDelete(true)}
+            deleteLabel="Delete Subscriptions"
+          />
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                  <th className="w-10 px-4 py-3">
+                    <SelectAllCheckbox
+                      checked={selection.isAllSelected}
+                      indeterminate={selection.isSomeSelected}
+                      onChange={selection.toggleAll}
+                      ariaLabel="Select all subscriptions on this page"
+                    />
+                  </th>
                   <th className="px-5 py-3">Subscription Code</th>
                   <th className="px-5 py-3">Teacher</th>
                   <th className="px-5 py-3">Date Acquired</th>
@@ -340,7 +361,19 @@ export function SubscriptionsPage() {
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {pagination.paginatedItems.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={item.id}
+                    className={`hover:bg-slate-50/70 ${selection.isSelected(item.id) ? 'bg-blue-50/40' : ''}`}
+                  >
+                    <td className="w-10 px-4 py-3.5">
+                      <input
+                        type="checkbox"
+                        checked={selection.isSelected(item.id)}
+                        onChange={() => selection.toggleOne(item.id)}
+                        aria-label={`Select ${item.subsCode}`}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600/30 cursor-pointer"
+                      />
+                    </td>
                     <td className="px-5 py-3.5 font-mono text-xs font-medium text-slate-700 whitespace-nowrap">
                       {item.subsCode}
                     </td>
@@ -411,6 +444,7 @@ export function SubscriptionsPage() {
             onPageChange={pagination.setPage}
             onPageSizeChange={pagination.setPageSize}
           />
+          </div>
         </div>
       )}
 
@@ -555,6 +589,19 @@ export function SubscriptionsPage() {
             if (!res.ok) notify('error', 'Cannot delete subscription', res.error);
           }
           setPendingDelete(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDelete}
+        title="Delete Selected Subscriptions"
+        message={`Delete ${selection.selectedCount} selected subscription(s)? This action cannot be undone.`}
+        confirmLabel={`Delete (${selection.selectedCount})`}
+        onCancel={() => setConfirmBulkDelete(false)}
+        onConfirm={() => {
+          bulkDeleteSubscriptions(selection.getSelectedArray());
+          selection.clearSelection();
+          setConfirmBulkDelete(false);
         }}
       />
     </div>

@@ -8,6 +8,7 @@ import {
   Database,
   FileBarChart2,
   GraduationCap,
+  HardDrive,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -23,6 +24,7 @@ import { PageId } from '../../types/schema';
 import { getInitials } from '../../utils/formatters';
 import { AdminUsersModal } from '../ui/AdminUsersModal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { DatabaseSettingsModal } from '../ui/DatabaseSettingsModal';
 import { ErdModal } from '../ui/ErdModal';
 
 interface NavGroup {
@@ -72,10 +74,12 @@ const PAGE_TITLES: Record<PageId, string> = {
 };
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { db, currentUser, activePage, setActivePage, logout, resetDemoData } = useAppData();
+  const { db, currentUser, authStatus, activePage, setActivePage, logout, resetDemoData } =
+    useAppData();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showErd, setShowErd] = useState(false);
   const [showAdmins, setShowAdmins] = useState(false);
+  const [showDatabase, setShowDatabase] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
   const activeSchoolYear = db.school_years.find((sy) => sy.status === 'Active');
@@ -173,6 +177,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 >
                   <Users className="h-4 w-4 text-slate-400 shrink-0" />
                   <span>Admin Users</span>
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDatabase(true);
+                    setSidebarOpen(false);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800/60 hover:text-white transition-colors whitespace-nowrap shrink-0"
+                >
+                  <HardDrive className="h-4 w-4 text-slate-400 shrink-0" />
+                  <span>Database ({authStatus.activeDriver === 'mysql' ? 'MySQL' : 'JSON'})</span>
                 </button>
               </li>
               <li>
@@ -282,15 +299,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <ErdModal open={showErd} onClose={() => setShowErd(false)} />
       <AdminUsersModal open={showAdmins} onClose={() => setShowAdmins(false)} />
+      <DatabaseSettingsModal open={showDatabase} onClose={() => setShowDatabase(false)} />
       <ConfirmDialog
         open={confirmReset}
         title="Reset Sample Data"
-        message="This will replace all current schools, students, classes, and attendance records in local storage with the original sample dataset."
+        message="This will replace all current schools, students, classes, and attendance records in the active database with the original sample dataset."
         confirmLabel="Reset Data"
         danger
         onCancel={() => setConfirmReset(false)}
         onConfirm={() => {
-          resetDemoData();
+          void resetDemoData();
           setConfirmReset(false);
         }}
       />
