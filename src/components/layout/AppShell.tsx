@@ -15,6 +15,7 @@ import {
   LogOut,
   Menu,
   RotateCcw,
+  Trash2,
   UserCog,
   Users,
   X,
@@ -26,6 +27,7 @@ import { AdminUsersModal } from '../ui/AdminUsersModal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { DatabaseSettingsModal } from '../ui/DatabaseSettingsModal';
 import { ErdModal } from '../ui/ErdModal';
+import { Modal } from '../ui/Modal';
 
 interface NavGroup {
   label: string;
@@ -74,13 +76,24 @@ const PAGE_TITLES: Record<PageId, string> = {
 };
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { db, currentUser, authStatus, activePage, setActivePage, logout, resetDemoData } =
-    useAppData();
+  const {
+    db,
+    currentUser,
+    authStatus,
+    activePage,
+    setActivePage,
+    logout,
+    resetDemoData,
+    deleteAllData,
+  } = useAppData();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showErd, setShowErd] = useState(false);
   const [showAdmins, setShowAdmins] = useState(false);
   const [showDatabase, setShowDatabase] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearInput, setClearInput] = useState('');
+  const [clearingAll, setClearingAll] = useState(false);
 
   const activeSchoolYear = db.school_years.find((sy) => sy.status === 'Active');
 
@@ -218,6 +231,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <span>Reset Sample Data</span>
                 </button>
               </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClearInput('');
+                    setConfirmClearAll(true);
+                    setSidebarOpen(false);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-red-300 hover:bg-red-950/50 hover:text-red-200 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Trash2 className="h-4 w-4 text-red-400 shrink-0" />
+                  <span>Delete All Data</span>
+                </button>
+              </li>
             </ul>
           </div>
         </nav>
@@ -312,6 +339,62 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           setConfirmReset(false);
         }}
       />
+      <Modal
+        open={confirmClearAll}
+        onClose={() => {
+          setConfirmClearAll(false);
+          setClearInput('');
+        }}
+        title="Delete All Data"
+        description="Permanently clear every school, school year, section, subject, teacher, subscription, student, class, and attendance record. Admin login accounts are kept."
+      >
+        <div className="space-y-4">
+          <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+            This action empties all 13 academic tables
+            {authStatus.activeDriver === 'mysql' ? ' in MySQL and mirrors the empty state to the JSON file' : ''}. Consider downloading a backup from <strong>Database</strong> first.
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Type <span className="font-mono text-red-700">DELETE</span> to confirm
+            </label>
+            <input
+              type="text"
+              value={clearInput}
+              onChange={(e) => setClearInput(e.target.value)}
+              placeholder="DELETE"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-600/20"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmClearAll(false);
+                setClearInput('');
+              }}
+              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={clearingAll || clearInput.trim() !== 'DELETE'}
+              onClick={async () => {
+                setClearingAll(true);
+                const res = await deleteAllData();
+                setClearingAll(false);
+                if (res.ok) {
+                  setConfirmClearAll(false);
+                  setClearInput('');
+                }
+              }}
+              className="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800 disabled:opacity-40 disabled:pointer-events-none"
+            >
+              {clearingAll ? 'Deleting...' : 'Delete All Data'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

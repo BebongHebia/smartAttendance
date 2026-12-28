@@ -22,6 +22,26 @@ export function jsonFileExists(): boolean {
   return fs.existsSync(JSON_FILE_PATH);
 }
 
+export function getJsonFileStats(): {
+  filePath: string;
+  exists: boolean;
+  sizeBytes: number;
+  updatedAt: string | null;
+} {
+  ensureConfinement(JSON_FILE_PATH);
+  const relPath = path.relative(process.cwd(), JSON_FILE_PATH);
+  if (!fs.existsSync(JSON_FILE_PATH)) {
+    return { filePath: relPath, exists: false, sizeBytes: 0, updatedAt: null };
+  }
+  const stat = fs.statSync(JSON_FILE_PATH);
+  return {
+    filePath: relPath,
+    exists: true,
+    sizeBytes: stat.size,
+    updatedAt: stat.mtime.toISOString(),
+  };
+}
+
 export function readJsonDatabase(): SmartAttendanceDatabase | null {
   ensureConfinement(JSON_FILE_PATH);
   if (!fs.existsSync(JSON_FILE_PATH)) return null;

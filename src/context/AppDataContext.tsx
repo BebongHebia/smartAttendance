@@ -33,9 +33,15 @@ export interface MysqlSettingsInput {
 
 export interface DatabaseStatusInfo {
   activeDriver: DatabaseDriver;
+  autoMirrorEnabled: boolean;
+  lastJsonMirrorAt: string | null;
+  lastMirrorError: string | null;
+  totalRecords: number;
   json: {
     filePath: string;
     exists: boolean;
+    sizeBytes: number;
+    updatedAt: string | null;
   };
   mysql: {
     host: string;
@@ -81,12 +87,15 @@ interface AppDataContextValue {
   dismissToast: (id: string) => void;
   notify: (type: ToastMessage['type'], title: string, description?: string) => void;
   resetDemoData: () => Promise<void>;
+  deleteAllData: () => Promise<MutationResult>;
 
   // Dual Database Controls
   refreshDbStatus: () => Promise<DatabaseStatusInfo | null>;
   testMysqlConnection: (cfg: MysqlSettingsInput) => Promise<{ ok: boolean; message: string; version?: string }>;
   switchDatabaseDriver: (driver: DatabaseDriver, syncCurrent: boolean, mysql?: MysqlSettingsInput) => Promise<MutationResult>;
   syncDatabases: (direction: 'json-to-mysql' | 'mysql-to-json', mysql?: MysqlSettingsInput) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  downloadMysqlBackup: (allowFallback?: boolean) => Promise<{ ok: boolean; mysqlUnavailable?: boolean; error?: string; filename?: string; source?: string }>;
+  downloadJsonMirror: () => Promise<{ ok: boolean; error?: string; filename?: string; source?: string }>;
 
   // Auth / Admin users
   setupDefaultAdmin: (data: { username: string; completeName: string; password: string }) => Promise<MutationResult>;
@@ -334,6 +343,35 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     }
   }, [authHeaders, notify]);
 
+  const deleteAllData = useCallback(async (): Promise<MutationResult> => {
+    try {
+      const res = await fetch('/api/db/clear', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ confirm: 'DELETE' }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body?.ok) {
+        notify('error', 'Delete failed', body?.error ?? 'Unable to delete all records.');
+        return { ok: false, error: body?.error ?? 'Unable to delete all records.' };
+      }
+      dbRef.current = body.data;
+      setDb(body.data);
+      setActivePage('dashboard');
+      notify(
+        'info',
+        'All records deleted',
+        body.driver === 'mysql'
+          ? 'MySQL tables were cleared and mirrored to the JSON file. Admin accounts were kept.'
+          : 'All academic records were cleared. Admin accounts were kept.'
+      );
+      return { ok: true };
+    } catch {
+      notify('error', 'Delete failed', 'Server could not be reached.');
+      return { ok: false, error: 'Server could not be reached.' };
+    }
+  }, [authHeaders, notify]);
+
   // Dual Database Controls
   const refreshDbStatus = useCallback(async (): Promise<DatabaseStatusInfo | null> => {
     try {
@@ -342,6 +380,10 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok || !body?.ok) return null;
       return {
         activeDriver: body.activeDriver === 'mysql' ? 'mysql' : 'json',
+        autoMirrorEnabled: Boolean(body.autoMirrorEnabled),
+        lastJsonMirrorAt: body.lastJsonMirrorAt ?? null,
+        lastMirrorError: body.lastMirrorError ?? null,
+        totalRecords: Number(body.totalRecords ?? 0),
         json: body.json,
         mysql: body.mysql,
       };
@@ -436,6 +478,91 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     },
     [authHeaders, authStatus.activeDriver, fetchDatabaseFromServer, notify]
   );
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const extractFilename = (disposition: string | null, fallback: string) => {
+    if (!disposition) return fallback;
+    const match = disposition.match(/filename="([^"]+)"/i);
+    return match?.[1] ?? fallback;
+  };
+
+  const downloadMysqlBackup = useCallback(
+    async (allowFallback = false) => {
+      try {
+        const qs = allowFallback ? '?fallback=active' : '';
+        const res = await fetch(`/api/db/backup/mysql${qs}`, {
+          headers: authHeaders(),
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          return {
+            ok: false,
+            mysqlUnavailable: Boolean(body?.mysqlUnavailable),
+            error: body?.error ?? 'Could not generate MySQL SQL backup.',
+          };
+        }
+        const blob = await res.blob();
+        const stamp = new Date().toISOString().slice(0, 10);
+        const filename = extractFilename(
+          res.headers.get('Content-Disposition'),
+          `smar_attendance_db_backup_${stamp}.sql`
+        );
+        const source = res.headers.get('X-Backup-Source') ?? 'mysql';
+        triggerBlobDownload(blob, filename);
+        notify(
+          'success',
+          'SQL backup downloaded',
+          source === 'mysql'
+            ? `Saved ${filename} directly from MySQL and updated JSON mirror.`
+            : `Saved ${filename} from the active JSON mirror.`
+        );
+        return { ok: true, filename, source };
+      } catch {
+        return { ok: false, error: 'Server unreachable while downloading MySQL backup.' };
+      }
+    },
+    [authHeaders, notify]
+  );
+
+  const downloadJsonMirror = useCallback(async () => {
+    try {
+      const res = await fetch('/api/db/backup/json', {
+        headers: authHeaders(),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        return { ok: false, error: body?.error ?? 'Could not download JSON mirror file.' };
+      }
+      const blob = await res.blob();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const filename = extractFilename(
+        res.headers.get('Content-Disposition'),
+        `smart_attendance_mirror_${stamp}.json`
+      );
+      const source = res.headers.get('X-Backup-Source') ?? 'json';
+      triggerBlobDownload(blob, filename);
+      notify(
+        'success',
+        'JSON file downloaded',
+        source === 'mysql-mirror'
+          ? `Saved ${filename} refreshed directly from MySQL.`
+          : `Saved ${filename} from the local JSON datafile.`
+      );
+      return { ok: true, filename, source };
+    } catch {
+      return { ok: false, error: 'Server unreachable while downloading JSON file.' };
+    }
+  }, [authHeaders, notify]);
 
   // Auth / Admin Users
   const setupDefaultAdmin = useCallback(
@@ -1804,10 +1931,13 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         dismissToast,
         notify,
         resetDemoData,
+        deleteAllData,
         refreshDbStatus,
         testMysqlConnection,
         switchDatabaseDriver,
         syncDatabases,
+        downloadMysqlBackup,
+        downloadJsonMirror,
         setupDefaultAdmin,
         login,
         logout,

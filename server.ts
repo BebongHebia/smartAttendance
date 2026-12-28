@@ -5,12 +5,12 @@ import path from 'path';
 import { buildSeedDatabase } from './src/data/seedData';
 import type { AdminUser, SmartAttendanceDatabase } from './src/types/schema';
 import {
-  getJsonFilePath,
-  jsonFileExists,
+  getJsonFileStats,
   readJsonDatabase,
   writeJsonDatabase,
 } from './server/jsonStore';
 import {
+  generateMysqlBackupSql,
   readMysqlDatabase,
   testMysqlConnection,
   writeMysqlDatabase,
@@ -48,6 +48,59 @@ const runtimeConfig: ServerConfigState = {
     database: (process.env.MYSQL_DATABASE || 'smar_attendance_db').trim(),
   },
 };
+
+let lastJsonMirrorAt: string | null = null;
+let lastMirrorError: string | null = null;
+
+function mirrorSnapshotToJson(db: SmartAttendanceDatabase): boolean {
+  try {
+    writeJsonDatabase(db);
+    lastJsonMirrorAt = new Date().toISOString();
+    lastMirrorError = null;
+    return true;
+  } catch (err) {
+    lastMirrorError = err instanceof Error ? err.message : 'Unable to write JSON mirror file.';
+    console.warn('JSON mirror write failed:', lastMirrorError);
+    return false;
+  }
+}
+
+function countAcademicRecords(db: SmartAttendanceDatabase): number {
+  return (
+    db.schools.length +
+    db.school_years.length +
+    db.sections.length +
+    db.school_year_sections.length +
+    db.school_year_section_details.length +
+    db.subjects.length +
+    db.teachers.length +
+    db.subject_teaches.length +
+    db.subscriptions.length +
+    db.students.length +
+    db.classes.length +
+    db.attendances.length +
+    db.attendance_details.length
+  );
+}
+
+function buildEmptyDatabasePreservingUsers(users: AdminUser[]): SmartAttendanceDatabase {
+  return {
+    users,
+    schools: [],
+    school_years: [],
+    sections: [],
+    school_year_sections: [],
+    school_year_section_details: [],
+    subjects: [],
+    teachers: [],
+    subject_teaches: [],
+    subscriptions: [],
+    students: [],
+    classes: [],
+    attendances: [],
+    attendance_details: [],
+  };
+}
 
 function createSeedWithSafeAdmin(): SmartAttendanceDatabase {
   const seed = buildSeedDatabase();
@@ -99,11 +152,14 @@ async function loadActiveDatabase(): Promise<SmartAttendanceDatabase> {
       const jsonDb = readJsonDatabase() ?? createSeedWithSafeAdmin();
       applyEnvDefaultAdmin(jsonDb);
       await writeMysqlDatabase(runtimeConfig.mysql, jsonDb);
+      mirrorSnapshotToJson(jsonDb);
       return jsonDb;
     }
     if (applyEnvDefaultAdmin(mysqlDb)) {
       await writeMysqlDatabase(runtimeConfig.mysql, mysqlDb);
     }
+    // Keep JSON mirror synchronized with the MySQL source of truth
+    mirrorSnapshotToJson(mysqlDb);
     return mysqlDb;
   }
 
@@ -130,8 +186,12 @@ async function loadActiveDatabase(): Promise<SmartAttendanceDatabase> {
 async function saveActiveDatabase(db: SmartAttendanceDatabase): Promise<void> {
   if (runtimeConfig.activeDriver === 'mysql') {
     await writeMysqlDatabase(runtimeConfig.mysql, db);
+    // Dual persistence: JSON file always mirrors the committed MySQL database
+    mirrorSnapshotToJson(db);
   } else {
     writeJsonDatabase(db);
+    lastJsonMirrorAt = new Date().toISOString();
+    lastMirrorError = null;
   }
 }
 
@@ -535,16 +595,131 @@ async function createApp() {
     }
   });
 
+  // Delete ALL academic/operational records while preserving admin login accounts
+  app.post('/api/db/clear', requireAuth, async (req, res) => {
+    try {
+      if (req.body?.confirm !== 'DELETE') {
+        res.status(400).json({
+          ok: false,
+          error: 'Confirmation text "DELETE" is required to wipe all records.',
+        });
+        return;
+      }
+      const existing = await loadActiveDatabase();
+      const clearedDb = buildEmptyDatabasePreservingUsers(existing.users);
+      await saveActiveDatabase(clearedDb);
+      res.json({
+        ok: true,
+        driver: runtimeConfig.activeDriver,
+        mirroredToJson: runtimeConfig.activeDriver === 'mysql' ? !lastMirrorError : true,
+        data: sanitizeDatabase(clearedDb),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to delete all records.',
+      });
+    }
+  });
+
+  // Download MySQL SQL Backup (.sql)
+  app.get('/api/db/backup/mysql', requireAuth, async (req, res) => {
+    try {
+      const allowFallback = req.query.fallback === 'active';
+      const mysqlTest = await testMysqlConnection(runtimeConfig.mysql);
+      let sourceDb: SmartAttendanceDatabase;
+      let sourceLabel: 'mysql' | 'json-mirror';
+
+      if (mysqlTest.ok) {
+        sourceDb = await readMysqlDatabase(runtimeConfig.mysql);
+        // Keep the local JSON file synchronized whenever backing up from MySQL
+        mirrorSnapshotToJson(sourceDb);
+        sourceLabel = 'mysql';
+      } else if (allowFallback) {
+        sourceDb = await loadActiveDatabase();
+        sourceLabel = 'json-mirror';
+      } else {
+        res.status(503).json({
+          ok: false,
+          mysqlUnavailable: true,
+          error: `MySQL is currently unreachable (${mysqlTest.message}).`,
+        });
+        return;
+      }
+
+      const sqlDump = generateMysqlBackupSql(runtimeConfig.mysql.database, sourceDb);
+      const stamp = new Date().toISOString().slice(0, 10);
+      const safeDb = isValidSqlIdentifier(runtimeConfig.mysql.database)
+        ? runtimeConfig.mysql.database
+        : 'smar_attendance_db';
+      const filename = `${safeDb}_${sourceLabel}_backup_${stamp}.sql`;
+
+      res.setHeader('Content-Type', 'application/sql; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Backup-Source', sourceLabel);
+      res.send(sqlDump);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to generate MySQL backup.',
+      });
+    }
+  });
+
+  // Download JSON Mirror File (.json) — refreshes from MySQL first when reachable
+  app.get('/api/db/backup/json', requireAuth, async (_req, res) => {
+    try {
+      const mysqlTest = await testMysqlConnection(runtimeConfig.mysql);
+      let sourceDb: SmartAttendanceDatabase;
+      let sourceLabel: 'mysql-mirror' | 'json';
+
+      if (mysqlTest.ok) {
+        sourceDb = await readMysqlDatabase(runtimeConfig.mysql);
+        mirrorSnapshotToJson(sourceDb);
+        sourceLabel = 'mysql-mirror';
+      } else {
+        sourceDb = await loadActiveDatabase();
+        sourceLabel = 'json';
+      }
+
+      const stamp = new Date().toISOString().slice(0, 10);
+      const filename = `smart_attendance_${sourceLabel}_${stamp}.json`;
+      const safeJson = JSON.stringify(sanitizeDatabase(sourceDb), null, 2);
+
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Backup-Source', sourceLabel);
+      res.send(safeJson);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to download JSON mirror.',
+      });
+    }
+  });
+
   // Dual Database status (never returns MySQL password!)
   app.get('/api/db/status', requireAuth, async (_req, res) => {
     const mysqlTest = await testMysqlConnection(runtimeConfig.mysql);
+    const jsonStats = getJsonFileStats();
+    let totalRecords = 0;
+    try {
+      const activeDb = await loadActiveDatabase();
+      totalRecords = countAcademicRecords(activeDb);
+    } catch {
+      totalRecords = 0;
+    }
+
     res.json({
       ok: true,
       activeDriver: runtimeConfig.activeDriver,
-      json: {
-        filePath: path.relative(process.cwd(), getJsonFilePath()),
-        exists: jsonFileExists(),
-      },
+      autoMirrorEnabled: true,
+      lastJsonMirrorAt: lastJsonMirrorAt ?? jsonStats.updatedAt,
+      lastMirrorError,
+      totalRecords,
+      json: jsonStats,
       mysql: {
         host: runtimeConfig.mysql.host,
         port: runtimeConfig.mysql.port,
@@ -630,7 +805,11 @@ async function createApp() {
           return;
         }
         await writeMysqlDatabase(runtimeConfig.mysql, jsonDb);
-        res.json({ ok: true, message: `Copied JSON datafile into MySQL (${runtimeConfig.mysql.database}).` });
+        mirrorSnapshotToJson(jsonDb);
+        res.json({
+          ok: true,
+          message: `Imported JSON datafile into MySQL (${runtimeConfig.mysql.database}) and refreshed mirror.`,
+        });
       } else {
         const test = await testMysqlConnection(runtimeConfig.mysql);
         if (!test.ok) {
@@ -638,8 +817,15 @@ async function createApp() {
           return;
         }
         const mysqlDb = await readMysqlDatabase(runtimeConfig.mysql);
-        writeJsonDatabase(mysqlDb);
-        res.json({ ok: true, message: `Copied MySQL (${runtimeConfig.mysql.database}) into JSON datafile.` });
+        const mirrored = mirrorSnapshotToJson(mysqlDb);
+        if (!mirrored) {
+          res.status(500).json({ ok: false, error: lastMirrorError ?? 'Failed to write JSON mirror.' });
+          return;
+        }
+        res.json({
+          ok: true,
+          message: `Mirrored MySQL (${runtimeConfig.mysql.database}) → data/smart_attendance.json.`,
+        });
       }
     } catch (err) {
       res.status(500).json({

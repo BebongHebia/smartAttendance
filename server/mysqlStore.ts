@@ -340,3 +340,194 @@ export async function writeMysqlDatabase(
     await conn.end();
   }
 }
+
+export function generateMysqlBackupSql(
+  databaseName: string,
+  db: SmartAttendanceDatabase
+): string {
+  const safeDb = isValidSqlIdentifier(databaseName) ? databaseName : 'smar_attendance_db';
+  const dbId = mysql.escapeId(safeDb);
+  const timestamp = new Date().toISOString();
+
+  const lines: string[] = [
+    `-- Smart Attendance MySQL Backup`,
+    `-- Database: ${safeDb}`,
+    `-- Generated: ${timestamp}`,
+    `-- Note: Contains scrypt-hashed admin credentials (no plaintext passwords).`,
+    ``,
+    `CREATE DATABASE IF NOT EXISTS ${dbId} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
+    `USE ${dbId};`,
+    ``,
+    `SET FOREIGN_KEY_CHECKS = 0;`,
+    `SET SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO';`,
+    ``,
+  ];
+
+  for (const stmt of SCHEMA_STATEMENTS) {
+    lines.push(`${stmt};`);
+    lines.push('');
+  }
+
+  // Clear existing data in safe child-to-parent order before restoring
+  lines.push('-- Clear existing records before restore');
+  for (const table of DELETE_ORDER) {
+    lines.push(`DELETE FROM ${mysql.escapeId(table)};`);
+  }
+  lines.push('');
+
+  const pushInserts = (
+    table: string,
+    columns: string[],
+    rows: (string | number | boolean | null | undefined)[][]
+  ) => {
+    lines.push(`-- Data for table \`${table}\` (${rows.length} rows)`);
+    if (rows.length === 0) {
+      lines.push('');
+      return;
+    }
+    const colsSql = columns.map((c) => mysql.escapeId(c)).join(', ');
+    const tableSql = mysql.escapeId(table);
+    for (const row of rows) {
+      const valsSql = row.map((v) => mysql.escape(v ?? null)).join(', ');
+      lines.push(`INSERT INTO ${tableSql} (${colsSql}) VALUES (${valsSql});`);
+    }
+    lines.push('');
+  };
+
+  pushInserts(
+    'users',
+    ['id', 'userCode', 'completeName', 'username', 'passwordHash', 'role'],
+    db.users.map((r) => [r.id, r.userCode, r.completeName, r.username, r.passwordHash ?? '', r.role])
+  );
+  pushInserts(
+    'schools',
+    ['id', 'schoolCode', 'schoolName', 'address', 'status'],
+    db.schools.map((r) => [r.id, r.schoolCode, r.schoolName, r.address, r.status])
+  );
+  pushInserts(
+    'school_years',
+    ['id', 'syCode', 'schoolCode', 'schoolYear', 'status'],
+    db.school_years.map((r) => [r.id, r.syCode, r.schoolCode, r.schoolYear, r.status])
+  );
+  pushInserts(
+    'sections',
+    ['id', 'sectionCode', 'schoolCode', 'section', 'status'],
+    db.sections.map((r) => [r.id, r.sectionCode, r.schoolCode, r.section, r.status])
+  );
+  pushInserts(
+    'school_year_sections',
+    ['id', 'syCode', 'sectionCode', 'grade_level'],
+    db.school_year_sections.map((r) => [r.id, r.syCode, r.sectionCode, r.grade_level])
+  );
+  pushInserts(
+    'school_year_section_details',
+    ['id', 'sySectionDetailsCode', 'sySectionId', 'studentCode'],
+    db.school_year_section_details.map((r) => [
+      r.id,
+      r.sySectionDetailsCode,
+      r.sySectionId,
+      r.studentCode,
+    ])
+  );
+  pushInserts(
+    'subjects',
+    ['id', 'subjectCode', 'schoolCode', 'subjectName'],
+    db.subjects.map((r) => [r.id, r.subjectCode, r.schoolCode, r.subjectName])
+  );
+  pushInserts(
+    'teachers',
+    ['id', 'teacherCode', 'schoolCode', 'teacherName', 'status'],
+    db.teachers.map((r) => [r.id, r.teacherCode, r.schoolCode, r.teacherName, r.status])
+  );
+  pushInserts(
+    'subject_teaches',
+    ['id', 'subjectTeachesCode', 'schoolCode', 'teacherCode', 'subjectCode'],
+    db.subject_teaches.map((r) => [
+      r.id,
+      r.subjectTeachesCode,
+      r.schoolCode,
+      r.teacherCode,
+      r.subjectCode,
+    ])
+  );
+  pushInserts(
+    'subscriptions',
+    ['id', 'subsCode', 'teacherCode', 'dateAcquired', 'dateExpired'],
+    db.subscriptions.map((r) => [r.id, r.subsCode, r.teacherCode, r.dateAcquired, r.dateExpired])
+  );
+  pushInserts(
+    'students',
+    [
+      'id',
+      'studentCode',
+      'schoolCode',
+      'completeName',
+      'sex',
+      'bday',
+      'address',
+      'phone',
+      'parentName',
+      'parentPhone',
+      'status',
+    ],
+    db.students.map((r) => [
+      r.id,
+      r.studentCode,
+      r.schoolCode,
+      r.completeName,
+      r.sex,
+      r.bday,
+      r.address,
+      r.phone,
+      r.parentName,
+      r.parentPhone,
+      r.status,
+    ])
+  );
+  pushInserts(
+    'classes',
+    ['id', 'classCode', 'subjectCode', 'sySectionDetailsCode', 'subjectTeachesCode', 'schedule'],
+    db.classes.map((r) => [
+      r.id,
+      r.classCode,
+      r.subjectCode,
+      r.sySectionDetailsCode,
+      r.subjectTeachesCode,
+      r.schedule,
+    ])
+  );
+  pushInserts(
+    'attendances',
+    ['id', 'attendanceCode', 'classCode', 'status', 'date'],
+    db.attendances.map((r) => [r.id, r.attendanceCode, r.classCode, r.status, r.date])
+  );
+  pushInserts(
+    'attendance_details',
+    [
+      'id',
+      'attendanceDetailCode',
+      'attendanceCode',
+      'studentCode',
+      'remark',
+      'note',
+      'isLate',
+      'timeArrival',
+    ],
+    db.attendance_details.map((r) => [
+      r.id,
+      r.attendanceDetailCode,
+      r.attendanceCode,
+      r.studentCode,
+      r.remark,
+      r.note ?? '',
+      r.isLate ? 1 : 0,
+      r.timeArrival,
+    ])
+  );
+
+  lines.push('SET FOREIGN_KEY_CHECKS = 1;');
+  lines.push('-- End of backup');
+  lines.push('');
+
+  return lines.join('\n');
+}
