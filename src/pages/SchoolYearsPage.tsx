@@ -9,6 +9,56 @@ import { StatusText } from '../components/ui/StatusText';
 import { useAppData } from '../context/AppDataContext';
 import { SchoolYear, SchoolYearStatus } from '../types/schema';
 
+function suggestNextSchoolYearLabel(schoolYears: SchoolYear[], schoolCode: string): string {
+  const startYears = schoolYears
+    .filter((sy) => sy.schoolCode === schoolCode)
+    .map((sy) => {
+      const match = sy.schoolYear.match(/(\d{4})/);
+      return match ? parseInt(match[1], 10) : 0;
+    })
+    .filter((yr) => yr >= 2000 && yr <= 2100);
+
+  const nextStart = startYears.length > 0 ? Math.max(...startYears) + 1 : new Date().getFullYear();
+  return `${nextStart}-${nextStart + 1}`;
+}
+
+function generateNextSchoolYearCode(
+  schoolYears: SchoolYear[],
+  schoolCode: string,
+  schoolYearLabel: string
+): string {
+  const yearMatch = schoolYearLabel.match(/(\d{4})/);
+  const year = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
+  const rawSlug = schoolCode.replace(/^SCH-/i, '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const slug = rawSlug.slice(0, 6) || 'SCH';
+  const base = `SY-${year}-${slug}`;
+
+  const existingLower = new Set(schoolYears.map((sy) => sy.syCode.trim().toLowerCase()));
+  const escapedBase = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const suffixRegex = new RegExp(`^${escapedBase}-(\\d+)$`, 'i');
+
+  let maxSeq = 0;
+  for (const sy of schoolYears) {
+    const match = sy.syCode.trim().match(suffixRegex);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (num > maxSeq) maxSeq = num;
+    }
+  }
+
+  if (!existingLower.has(base.toLowerCase()) && maxSeq === 0) {
+    return base;
+  }
+
+  let seq = maxSeq + 1;
+  let candidate = `${base}-${String(seq).padStart(2, '0')}`;
+  while (existingLower.has(candidate.toLowerCase())) {
+    seq += 1;
+    candidate = `${base}-${String(seq).padStart(2, '0')}`;
+  }
+  return candidate;
+}
+
 export function SchoolYearsPage() {
   const {
     db,
@@ -31,6 +81,8 @@ export function SchoolYearsPage() {
   const [schoolCode, setSchoolCode] = useState('');
   const [schoolYear, setSchoolYear] = useState('');
   const [status, setStatus] = useState<SchoolYearStatus>('Active');
+  const [syCodeManuallyEdited, setSyCodeManuallyEdited] = useState(false);
+  const [schoolYearManuallyEdited, setSchoolYearManuallyEdited] = useState(false);
   const [formError, setFormError] = useState('');
 
   const schoolMap = useMemo(
@@ -55,11 +107,16 @@ export function SchoolYearsPage() {
   const selection = useBulkSelection(pagination.paginatedItems, filtered);
 
   const openCreate = () => {
-    const defaultSchool = db.schools[0]?.schoolCode ?? '';
+    const defaultSchool =
+      (schoolFilter !== 'ALL' ? schoolFilter : '') || db.schools[0]?.schoolCode || '';
+    const nextLabel = suggestNextSchoolYearLabel(db.school_years, defaultSchool);
+    const nextCode = generateNextSchoolYearCode(db.school_years, defaultSchool, nextLabel);
     setEditing(null);
     setSchoolCode(defaultSchool);
-    setSchoolYear('2027-2028');
-    setSyCode(`SY-2027-${defaultSchool.replace('SCH-', '') || '01'}`);
+    setSchoolYear(nextLabel);
+    setSyCode(nextCode);
+    setSyCodeManuallyEdited(false);
+    setSchoolYearManuallyEdited(false);
     setStatus('Active');
     setFormError('');
     setModalOpen(true);
@@ -70,9 +127,39 @@ export function SchoolYearsPage() {
     setSyCode(sy.syCode);
     setSchoolCode(sy.schoolCode);
     setSchoolYear(sy.schoolYear);
+    setSyCodeManuallyEdited(true);
+    setSchoolYearManuallyEdited(true);
     setStatus(sy.status);
     setFormError('');
     setModalOpen(true);
+  };
+
+  const handleSchoolChange = (nextSchool: string) => {
+    setSchoolCode(nextSchool);
+    if (!editing) {
+      const nextLabel = schoolYearManuallyEdited
+        ? schoolYear
+        : suggestNextSchoolYearLabel(db.school_years, nextSchool);
+      if (!schoolYearManuallyEdited) setSchoolYear(nextLabel);
+      if (!syCodeManuallyEdited) {
+        setSyCode(generateNextSchoolYearCode(db.school_years, nextSchool, nextLabel));
+      }
+    }
+  };
+
+  const handleSchoolYearChange = (nextLabel: string) => {
+    setSchoolYear(nextLabel);
+    if (!editing) {
+      setSchoolYearManuallyEdited(true);
+      if (!syCodeManuallyEdited) {
+        setSyCode(generateNextSchoolYearCode(db.school_years, schoolCode, nextLabel));
+      }
+    }
+  };
+
+  const regenerateSyCode = () => {
+    setSyCode(generateNextSchoolYearCode(db.school_years, schoolCode, schoolYear));
+    setSyCodeManuallyEdited(false);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -281,7 +368,7 @@ export function SchoolYearsPage() {
             <label className="block text-xs font-semibold text-slate-700">School</label>
             <select
               value={schoolCode}
-              onChange={(e) => setSchoolCode(e.target.value)}
+              onChange={(e) => handleSchoolChange(e.target.value)}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
               required
             >
@@ -294,22 +381,41 @@ export function SchoolYearsPage() {
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-700">SY Code</label>
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-semibold text-slate-700">SY Code</label>
+                {!editing && (
+                  <button
+                    type="button"
+                    onClick={regenerateSyCode}
+                    className="text-[11px] font-semibold text-blue-700 hover:text-blue-800"
+                  >
+                    Auto-generate
+                  </button>
+                )}
+              </div>
               <input
                 type="text"
                 value={syCode}
-                onChange={(e) => setSyCode(e.target.value)}
+                onChange={(e) => {
+                  setSyCode(e.target.value);
+                  setSyCodeManuallyEdited(true);
+                }}
                 placeholder="SY-2027-NRH"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-blue-600 focus:outline-none"
                 required
               />
+              {!editing && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Auto-incremented per school and year to prevent duplicates.
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700">School Year</label>
               <input
                 type="text"
                 value={schoolYear}
-                onChange={(e) => setSchoolYear(e.target.value)}
+                onChange={(e) => handleSchoolYearChange(e.target.value)}
                 placeholder="2027-2028"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums focus:border-blue-600 focus:outline-none"
                 required

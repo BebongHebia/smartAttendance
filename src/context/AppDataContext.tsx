@@ -199,12 +199,41 @@ function emptyDatabase(): SmartAttendanceDatabase {
   };
 }
 
+const ACTIVE_PAGE_STORAGE_KEY = 'sa_active_page';
+const ALLOWED_PAGES: ReadonlySet<PageId> = new Set<PageId>([
+  'dashboard',
+  'schools',
+  'school_years',
+  'sections',
+  'subjects',
+  'teachers',
+  'students',
+  'classes',
+  'subscriptions',
+  'attendance',
+  'reports',
+]);
+
+function readInitialActivePage(): PageId {
+  try {
+    const hashCandidate = window.location.hash.replace(/^#\/?/, '').trim() as PageId;
+    if (ALLOWED_PAGES.has(hashCandidate)) return hashCandidate;
+    const stored = window.localStorage.getItem(ACTIVE_PAGE_STORAGE_KEY) as PageId | null;
+    if (stored && ALLOWED_PAGES.has(stored)) return stored;
+  } catch {
+    // ignore storage errors
+  }
+  return 'dashboard';
+}
+
 export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const [db, setDb] = useState<SmartAttendanceDatabase>(() => emptyDatabase());
   const dbRef = useRef<SmartAttendanceDatabase>(db);
-  // Bearer session token stays strictly in JS/React memory (never localStorage)
+  // Bearer session token stays strictly in JS/React memory (never localStorage);
+  // reload persistence is handled server-side via an HttpOnly session cookie.
   const tokenRef = useRef<string | null>(null);
   const [currentUser, setCurrentUser] = useState<AdminUser | null>(null);
+  const currentUserRef = useRef<AdminUser | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatusState>({
     loading: true,
     needsSetup: false,
@@ -213,13 +242,46 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     activeDriver: 'json',
     databaseName: 'smart_attendance.json',
   });
-  const [activePage, setActivePage] = useState<PageId>('dashboard');
+  const [activePage, setActivePageState] = useState<PageId>(() => readInitialActivePage());
   const [selectedClassForAttendance, setSelectedClassForAttendance] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const setActivePage = useCallback((page: PageId) => {
+    const safePage: PageId = ALLOWED_PAGES.has(page) ? page : 'dashboard';
+    setActivePageState(safePage);
+    try {
+      window.localStorage.setItem(ACTIVE_PAGE_STORAGE_KEY, safePage);
+      if (window.location.hash !== `#${safePage}`) {
+        window.history.replaceState(null, '', `#${safePage}`);
+      }
+    } catch {
+      // ignore storage/history errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const candidate = window.location.hash.replace(/^#\/?/, '').trim() as PageId;
+      if (ALLOWED_PAGES.has(candidate)) {
+        setActivePageState(candidate);
+        try {
+          window.localStorage.setItem(ACTIVE_PAGE_STORAGE_KEY, candidate);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   useEffect(() => {
     dbRef.current = db;
   }, [db]);
+
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -237,7 +299,10 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   );
 
   const authHeaders = useCallback((): Record<string, string> => {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'SmartAttendance',
+    };
     if (tokenRef.current) {
       headers.Authorization = `Bearer ${tokenRef.current}`;
     }
@@ -246,10 +311,11 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
   const persistSnapshot = useCallback(
     async (snapshot: SmartAttendanceDatabase) => {
-      if (!tokenRef.current) return;
+      if (!currentUserRef.current && !tokenRef.current) return;
       try {
         const res = await fetch('/api/db', {
           method: 'PUT',
+          credentials: 'same-origin',
           headers: authHeaders(),
           body: JSON.stringify({ data: snapshot }),
         });
@@ -275,7 +341,10 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   );
 
   const fetchDatabaseFromServer = useCallback(async () => {
-    const res = await fetch('/api/db', { headers: authHeaders() });
+    const res = await fetch('/api/db', {
+      credentials: 'same-origin',
+      headers: authHeaders(),
+    });
     const body = await res.json().catch(() => ({}));
     if (!res.ok || !body?.ok) {
       throw new Error(body?.error ?? 'Unable to load database.');
@@ -289,18 +358,36 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     }));
   }, [authHeaders]);
 
-  const fetchAuthStatus = useCallback(async () => {
+  const fetchAuthStatus = useCallback(async (attemptSessionRestore = false) => {
     try {
-      const res = await fetch('/api/auth/status');
-      const body = await res.json().catch(() => ({}));
-      if (res.ok && body?.ok) {
+      const [statusRes, meRes] = await Promise.all([
+        fetch('/api/auth/status', { credentials: 'same-origin' }),
+        attemptSessionRestore
+          ? fetch('/api/auth/me', { credentials: 'same-origin', headers: authHeaders() })
+          : Promise.resolve(null),
+      ]);
+
+      const statusBody = await statusRes.json().catch(() => ({}));
+
+      if (attemptSessionRestore && meRes && meRes.ok) {
+        const meBody = await meRes.json().catch(() => ({}));
+        if (meBody?.ok && meBody.user) {
+          currentUserRef.current = meBody.user;
+          setCurrentUser(meBody.user);
+          await fetchDatabaseFromServer().catch(() => {
+            // keep session state even if db refresh hits a transient issue
+          });
+        }
+      }
+
+      if (statusRes.ok && statusBody?.ok) {
         setAuthStatus({
           loading: false,
-          needsSetup: Boolean(body.needsSetup),
-          defaultAdminUsername: String(body.defaultAdminUsername || 'admin'),
-          defaultAdminName: String(body.defaultAdminName || 'System Administrator'),
-          activeDriver: body.activeDriver === 'mysql' ? 'mysql' : 'json',
-          databaseName: String(body.databaseName || 'smart_attendance.json'),
+          needsSetup: Boolean(statusBody.needsSetup),
+          defaultAdminUsername: String(statusBody.defaultAdminUsername || 'admin'),
+          defaultAdminName: String(statusBody.defaultAdminName || 'System Administrator'),
+          activeDriver: statusBody.activeDriver === 'mysql' ? 'mysql' : 'json',
+          databaseName: String(statusBody.databaseName || 'smart_attendance.json'),
         });
         return;
       }
@@ -308,16 +395,16 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       // keep safe defaults
     }
     setAuthStatus((prev) => ({ ...prev, loading: false }));
-  }, []);
+  }, [authHeaders, fetchDatabaseFromServer]);
 
   useEffect(() => {
-    void fetchAuthStatus();
+    void fetchAuthStatus(true);
   }, [fetchAuthStatus]);
 
   const openAttendanceForClass = useCallback((classCode: string) => {
     setSelectedClassForAttendance(classCode);
     setActivePage('attendance');
-  }, []);
+  }, [setActivePage]);
 
   const clearSelectedClassForAttendance = useCallback(() => {
     setSelectedClassForAttendance(null);
@@ -327,6 +414,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await fetch('/api/db/reset', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: authHeaders(),
       });
       const body = await res.json().catch(() => ({}));
@@ -341,12 +429,13 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     } catch {
       notify('error', 'Reset failed', 'Server could not be reached.');
     }
-  }, [authHeaders, notify]);
+  }, [authHeaders, notify, setActivePage]);
 
   const deleteAllData = useCallback(async (): Promise<MutationResult> => {
     try {
       const res = await fetch('/api/db/clear', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: authHeaders(),
         body: JSON.stringify({ confirm: 'DELETE' }),
       });
@@ -370,12 +459,15 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       notify('error', 'Delete failed', 'Server could not be reached.');
       return { ok: false, error: 'Server could not be reached.' };
     }
-  }, [authHeaders, notify]);
+  }, [authHeaders, notify, setActivePage]);
 
   // Dual Database Controls
   const refreshDbStatus = useCallback(async (): Promise<DatabaseStatusInfo | null> => {
     try {
-      const res = await fetch('/api/db/status', { headers: authHeaders() });
+      const res = await fetch('/api/db/status', {
+        credentials: 'same-origin',
+        headers: authHeaders(),
+      });
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body?.ok) return null;
       return {
@@ -397,6 +489,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await fetch('/api/db/test-mysql', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: authHeaders(),
           body: JSON.stringify(cfg),
         });
@@ -422,6 +515,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await fetch('/api/db/switch', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: authHeaders(),
           body: JSON.stringify({ driver, syncCurrent, mysql }),
         });
@@ -460,6 +554,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await fetch('/api/db/sync', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: authHeaders(),
           body: JSON.stringify({ direction, mysql }),
         });
@@ -501,6 +596,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       try {
         const qs = allowFallback ? '?fallback=active' : '';
         const res = await fetch(`/api/db/backup/mysql${qs}`, {
+          credentials: 'same-origin',
           headers: authHeaders(),
         });
         if (!res.ok) {
@@ -537,6 +633,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const downloadJsonMirror = useCallback(async () => {
     try {
       const res = await fetch('/api/db/backup/json', {
+        credentials: 'same-origin',
         headers: authHeaders(),
       });
       if (!res.ok) {
@@ -570,7 +667,11 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await fetch('/api/auth/setup', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SmartAttendance',
+          },
           body: JSON.stringify(data),
         });
         const body = await res.json().catch(() => ({}));
@@ -578,6 +679,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           return { ok: false, error: body?.error ?? 'Could not set up default admin user.' };
         }
         tokenRef.current = body.token;
+        currentUserRef.current = body.user;
         setCurrentUser(body.user);
         setAuthStatus((prev) => ({ ...prev, needsSetup: false }));
         await fetchDatabaseFromServer();
@@ -588,7 +690,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Server unreachable. Make sure the app server is running.' };
       }
     },
-    [fetchDatabaseFromServer, notify]
+    [fetchDatabaseFromServer, notify, setActivePage]
   );
 
   const login = useCallback(
@@ -596,7 +698,11 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await fetch('/api/auth/login', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SmartAttendance',
+          },
           body: JSON.stringify({ username, password }),
         });
         const body = await res.json().catch(() => ({}));
@@ -604,6 +710,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           return { ok: false, error: body?.error ?? 'Invalid username or password.' };
         }
         tokenRef.current = body.token;
+        currentUserRef.current = body.user;
         setCurrentUser(body.user);
         await fetchDatabaseFromServer();
         setActivePage('dashboard');
@@ -613,18 +720,23 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Server unreachable. Please try again.' };
       }
     },
-    [fetchDatabaseFromServer, notify]
+    [fetchDatabaseFromServer, notify, setActivePage]
   );
 
   const logout = useCallback(async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST', headers: authHeaders() });
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: authHeaders(),
+      });
     } catch {
       // ignore logout network errors
     }
     tokenRef.current = null;
+    currentUserRef.current = null;
     setCurrentUser(null);
-    await fetchAuthStatus();
+    await fetchAuthStatus(false);
   }, [authHeaders, fetchAuthStatus]);
 
   const addUser = useCallback(
@@ -632,6 +744,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await fetch('/api/db/users', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: authHeaders(),
           body: JSON.stringify(data),
         });
@@ -657,6 +770,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await fetch(`/api/db/users/${id}`, {
           method: 'PUT',
+          credentials: 'same-origin',
           headers: authHeaders(),
           body: JSON.stringify(data),
         });
@@ -668,7 +782,10 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           ...prev,
           users: prev.users.map((u) => (u.id === id ? body.user : u)),
         }));
-        if (currentUser?.id === id) setCurrentUser(body.user);
+        if (currentUser?.id === id) {
+          currentUserRef.current = body.user;
+          setCurrentUser(body.user);
+        }
         notify('success', 'Admin account updated');
         return { ok: true };
       } catch {
@@ -683,6 +800,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await fetch(`/api/db/users/${id}`, {
           method: 'DELETE',
+          credentials: 'same-origin',
           headers: authHeaders(),
         });
         const body = await res.json().catch(() => ({}));

@@ -18,6 +18,7 @@ import {
 import {
   generateSessionToken,
   hashPassword,
+  hashSessionToken,
   isValidSqlIdentifier,
   sanitizeDatabase,
   sanitizeUser,
@@ -31,8 +32,87 @@ interface SessionRecord {
   expiresAt: number;
 }
 
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const SESSION_COOKIE_NAME = 'sa_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const SESSIONS_FILE = path.resolve(DATA_DIR, 'sessions.json');
+if (!SESSIONS_FILE.startsWith(DATA_DIR + path.sep)) {
+  throw new Error('Resolved session store path escapes data directory.');
+}
+
 const sessions = new Map<string, SessionRecord>();
+
+function pruneExpiredSessions(now = Date.now()): boolean {
+  let removed = false;
+  for (const [tokenHash, record] of sessions.entries()) {
+    if (!record || typeof record.expiresAt !== 'number' || now > record.expiresAt) {
+      sessions.delete(tokenHash);
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+function loadSessionsFromDisk(): void {
+  try {
+    if (!fs.existsSync(SESSIONS_FILE)) return;
+    const raw = fs.readFileSync(SESSIONS_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, SessionRecord>;
+    if (!parsed || typeof parsed !== 'object') return;
+    const now = Date.now();
+    sessions.clear();
+    for (const [tokenHash, record] of Object.entries(parsed)) {
+      if (
+        /^[a-f0-9]{64}$/.test(tokenHash) &&
+        record &&
+        typeof record.userId === 'number' &&
+        typeof record.username === 'string' &&
+        typeof record.expiresAt === 'number' &&
+        record.expiresAt > now
+      ) {
+        sessions.set(tokenHash, record);
+      }
+    }
+  } catch {
+    sessions.clear();
+  }
+}
+
+function persistSessionsToDisk(): void {
+  try {
+    pruneExpiredSessions();
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const obj: Record<string, SessionRecord> = {};
+    for (const [tokenHash, record] of sessions.entries()) {
+      obj[tokenHash] = record;
+    }
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(obj, null, 2), 'utf8');
+  } catch (err) {
+    console.warn('Could not persist sessions file:', err instanceof Error ? err.message : err);
+  }
+}
+
+function createPersistedSession(user: AdminUser): string {
+  const token = generateSessionToken();
+  const tokenHash = hashSessionToken(token);
+  sessions.set(tokenHash, {
+    userId: user.id,
+    username: user.username,
+    expiresAt: Date.now() + SESSION_TTL_MS,
+  });
+  persistSessionsToDisk();
+  return token;
+}
+
+function deletePersistedSession(token: string | null): void {
+  if (!token) return;
+  const tokenHash = hashSessionToken(token);
+  if (sessions.delete(tokenHash)) {
+    persistSessionsToDisk();
+  }
+}
+
+loadSessionsFromDisk();
 
 const DEFAULT_ADMIN_USERNAME = (process.env.DEFAULT_ADMIN_USERNAME || 'admin').trim() || 'admin';
 const DEFAULT_ADMIN_NAME =
@@ -199,6 +279,60 @@ function hasUsableAdminPassword(db: SmartAttendanceDatabase): boolean {
   return db.users.some((u) => Boolean(u.passwordHash && u.passwordHash.startsWith('scrypt$')));
 }
 
+function parseCookies(headerValue: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!headerValue) return result;
+  for (const part of headerValue.split(';')) {
+    const eqIndex = part.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = part.slice(0, eqIndex).trim();
+    const val = part.slice(eqIndex + 1).trim();
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const protoHeader = req.headers['x-forwarded-proto'];
+  const proto = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader;
+  return req.secure || (typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSeconds = Math.floor(SESSION_TTL_MS / 1000);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
 function extractBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return null;
@@ -206,22 +340,57 @@ function extractBearerToken(req: Request): string | null {
   return token || null;
 }
 
-function getAuthenticatedSession(req: Request): { token: string; session: SessionRecord } | null {
-  const token = extractBearerToken(req);
+function extractCookieToken(req: Request): string | null {
+  const cookies = parseCookies(req.headers.cookie);
+  const token = cookies[SESSION_COOKIE_NAME];
+  return token && token.trim() ? token.trim() : null;
+}
+
+function isSafeMutationSource(req: Request): boolean {
+  const customHeader = req.headers['x-requested-with'];
+  if (typeof customHeader === 'string' && customHeader === 'SmartAttendance') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const host = (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost) || req.headers.host;
+  if (typeof origin === 'string' && typeof host === 'string' && host.trim()) {
+    try {
+      const originHost = new URL(origin).host;
+      return originHost.toLowerCase() === host.split(',')[0].trim().toLowerCase();
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function getAuthenticatedSession(
+  req: Request
+): { token: string; tokenHash: string; source: 'bearer' | 'cookie'; session: SessionRecord } | null {
+  const bearer = extractBearerToken(req);
+  const token = bearer ?? extractCookieToken(req);
   if (!token) return null;
-  const session = sessions.get(token);
+  const tokenHash = hashSessionToken(token);
+  const session = sessions.get(tokenHash);
   if (!session) return null;
   if (Date.now() > session.expiresAt) {
-    sessions.delete(token);
+    sessions.delete(tokenHash);
+    persistSessionsToDisk();
     return null;
   }
-  return { token, session };
+  return { token, tokenHash, source: bearer ? 'bearer' : 'cookie', session };
 }
 
 function requireAuth(req: Request, res: Response, next: NextFunction): void {
   const auth = getAuthenticatedSession(req);
   if (!auth) {
     res.status(401).json({ ok: false, error: 'Authentication required. Please sign in.' });
+    return;
+  }
+  const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+  if (isMutation && auth.source === 'cookie' && !isSafeMutationSource(req)) {
+    res.status(403).json({ ok: false, error: 'Request origin could not be verified.' });
     return;
   }
   next();
@@ -269,6 +438,7 @@ function isValidDatabasePayload(input: unknown): input is SmartAttendanceDatabas
 
 async function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
 
   // Ensure initial database exists cleanly (falls back to JSON if MySQL unavailable at boot)
@@ -359,12 +529,8 @@ async function createApp() {
       }
 
       await saveActiveDatabase(db);
-      const token = generateSessionToken();
-      sessions.set(token, {
-        userId: adminUser.id,
-        username: adminUser.username,
-        expiresAt: Date.now() + SESSION_TTL_MS,
-      });
+      const token = createPersistedSession(adminUser);
+      setSessionCookie(req, res, token);
 
       res.json({ ok: true, token, user: sanitizeUser(adminUser) });
     } catch (err) {
@@ -392,12 +558,8 @@ async function createApp() {
         res.status(401).json({ ok: false, error: 'Invalid username or password.' });
         return;
       }
-      const token = generateSessionToken();
-      sessions.set(token, {
-        userId: user.id,
-        username: user.username,
-        expiresAt: Date.now() + SESSION_TTL_MS,
-      });
+      const token = createPersistedSession(user);
+      setSessionCookie(req, res, token);
       res.json({ ok: true, token, user: sanitizeUser(user) });
     } catch (err) {
       res.status(500).json({
@@ -409,8 +571,11 @@ async function createApp() {
 
   // Logout
   app.post('/api/auth/logout', (req, res) => {
-    const token = extractBearerToken(req);
-    if (token) sessions.delete(token);
+    const bearer = extractBearerToken(req);
+    const cookie = extractCookieToken(req);
+    if (bearer) deletePersistedSession(bearer);
+    if (cookie) deletePersistedSession(cookie);
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 
@@ -421,7 +586,8 @@ async function createApp() {
       const db = await loadActiveDatabase();
       const user = db.users.find((u) => u.id === auth.session.userId);
       if (!user) {
-        sessions.delete(auth.token);
+        deletePersistedSession(auth.token);
+        clearSessionCookie(req, res);
         res.status(401).json({ ok: false, error: 'Session user no longer exists.' });
         return;
       }

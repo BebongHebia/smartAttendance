@@ -20,7 +20,18 @@ import { SubscriptionsPage } from './pages/SubscriptionsPage';
 import { TeachersPage } from './pages/TeachersPage';
 
 function SmartAttendanceWorkspace() {
-  const { currentUser, activePage } = useAppData();
+  const { currentUser, activePage, authStatus } = useAppData();
+
+  if (authStatus.loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+        <div className="text-center">
+          <div className="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-slate-200 border-t-blue-700" />
+          <p className="mt-3 text-sm font-medium text-slate-600">Restoring session...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!currentUser) {
     return (
